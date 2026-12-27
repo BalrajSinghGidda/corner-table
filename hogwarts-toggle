@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Toggle Hogwarts (Mod+S): hide to its scratchpad / show+focus / focus / launch.
+# Umbriel's window list marks scratchpad windows whether shown or hidden, so
+# visibility is tracked in a state file (same pattern as muse-toggle).
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export UMBRIEL_SOCKET="${UMBRIEL_SOCKET:-$XDG_RUNTIME_DIR/umbriel-wayland-0.sock}"
+APP_ID="ai.muse.Hogwarts"
+STATE="${XDG_CACHE_HOME:-$HOME/.cache}/hogwarts-toggle-state"
+LAUNCH=("$HOME/.local/bin/hogwarts")
+line=$(umbriel windows 2>/dev/null | grep -F "$APP_ID" | head -n1)
+if [[ -z $line ]]; then
+    echo shown > "$STATE"
+    setsid nohup "${LAUNCH[@]}" >/dev/null 2>&1 < /dev/null &
+elif [[ $(cat "$STATE" 2>/dev/null) == hidden ]]; then
+    umbriel msg window-restore-from-scratchpad hogwarts
+    ryoku-summon --app-id "$APP_ID" "${LAUNCH[@]}" >/dev/null 2>&1 || true
+    echo shown > "$STATE"
+elif [[ $line == \** ]]; then
+    umbriel msg window-move-to-scratchpad hogwarts
+    echo hidden > "$STATE"
+else
+    ryoku-summon --app-id "$APP_ID" "${LAUNCH[@]}"
+    echo shown > "$STATE"
+fi

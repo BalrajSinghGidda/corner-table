@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
-"""Hogwarts — one window for all of Balraj's Muses. Phase 0 prototype."""
-import json, os, subprocess, sys
+"""Hogwarts — one window for all of Balraj's Muses.
+
+Phase 1: live matugen theming (RyoPulse-inspired sidebar; pink is a
+manual-only option, system/matugen is the default), config-driven
+roster (~/.config/hogwarts/muses.json), collapsible sidebar
+(Ctrl+B), window-state memory, Mod+S toggle (hogwarts-toggle + its
+own Umbriel scratchpad).
+"""
+import json, os, sys
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
 from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
@@ -10,13 +17,210 @@ HOME = os.path.expanduser("~")
 DATA = os.path.join(GLib.get_user_data_dir(), "hogwarts")
 CACHE = os.path.join(GLib.get_user_cache_dir(), "hogwarts")
 STATE = os.path.join(DATA, "state.json")
+CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "hogwarts")
+ROSTER_FILE = os.path.join(CONFIG_DIR, "muses.json")
+COLORS_JSON = os.path.join(HOME, ".cache", "ryoku", "colors.json")
+SIDEBAR_EXPANDED = 200
+SIDEBAR_COLLAPSED = 60
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/131.0.0.0 Safari/537.36")
-MUSES = [
-    {"id": "dumbledore", "name": "Dumbledore", "role": "Coordinator", "emoji": "🧙"},
-    {"id": "hermoine", "name": "Hermoine", "role": "Knowledge · reading", "emoji": "📚"},
-    {"id": "ronald", "name": "Ronald", "role": "Life ops", "emoji": "🧡"},
+
+# Seeded to ~/.config/hogwarts/muses.json on first run; after that the
+# file is the roster. Recruiting = one entry there + one sign-in.
+# "avatar" is an optional image path (decision still open; emoji/initial
+# is the fallback), "accent" is primary/secondary/tertiary (per-Muse
+# identity colour from the palette), "start_url" defaults to muse.ai.
+DEFAULT_MUSES = [
+    {"id": "dumbledore", "name": "Dumbledore", "role": "Coordinator",
+     "emoji": "🧙", "avatar": "", "accent": "primary", "start_url": "https://muse.ai"},
+    {"id": "hermoine", "name": "Hermoine", "role": "Knowledge · reading",
+     "emoji": "📚", "avatar": "", "accent": "tertiary", "start_url": "https://muse.ai"},
+    {"id": "ronald", "name": "Ronald", "role": "Life ops",
+     "emoji": "🧡", "avatar": "", "accent": "secondary", "start_url": "https://muse.ai"},
 ]
+
+def load_roster():
+    """Roster from muses.json, seeding it with the current staff if absent."""
+    try:
+        with open(ROSTER_FILE) as f:
+            raw = json.load(f)
+        muses, seen = [], set()
+        for index, entry in enumerate(raw):
+            if not isinstance(entry, dict):
+                continue
+            mid = str(entry.get("id", "")).strip()
+            name = str(entry.get("name", "")).strip()
+            if not mid or not name or mid in seen:
+                continue
+            if not all(c.isalnum() or c in "-_" for c in mid):
+                continue
+            seen.add(mid)
+            muses.append({
+                "id": mid, "name": name,
+                "role": str(entry.get("role", "")),
+                "emoji": str(entry.get("emoji", "")),
+                "avatar": os.path.expanduser(str(entry.get("avatar", ""))),
+                "accent": (str(entry.get("accent", "")).lower()
+                           if str(entry.get("accent", "")).lower()
+                           in ("primary", "secondary", "tertiary")
+                           else ("primary", "tertiary", "secondary")[index % 3]),
+                "start_url": str(entry.get("start_url") or "https://muse.ai"),
+            })
+        if muses:
+            return muses
+    except FileNotFoundError:
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(ROSTER_FILE, "w") as f:
+                json.dump(DEFAULT_MUSES, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return [dict(m) for m in DEFAULT_MUSES]
+
+# --- Live matugen theme (same pattern as Ryonotes/Ryopages) ---------------
+
+FALLBACK = {
+    "background": "#080c0d", "surface": "#080c0d",
+    "surfaceContainerLowest": "#040607", "surfaceContainerLow": "#111516",
+    "surfaceContainer": "#15191a", "surfaceContainerHigh": "#1f2425",
+    "surfaceContainerHighest": "#2a2f30", "onSurface": "#dde2e4",
+    "onSurfaceVariant": "#bdc6c8", "primary": "#80d0df",
+    "onPrimary": "#002c33", "primaryContainer": "#00454f",
+    "onPrimaryContainer": "#9eedfd", "secondary": "#bdc6c8",
+    "secondaryContainer": "#2a2f30", "onSecondaryContainer": "#dde2e4",
+    "tertiary": "#ecbb92", "tertiaryContainer": "#3a2a1c",
+    "onTertiaryContainer": "#ecbb92", "outline": "#858e90",
+    "outlineVariant": "#394244", "error": "#fcb2a9",
+}
+
+# RyoPulse's pink theme, matched: near-black plum, red-pink accent.
+# Manual option only; system/matugen stays the default.
+PINK_OVERRIDES = {
+    "background": "#070304", "surface": "#070304",
+    "surfaceContainerLowest": "#0d0608", "surfaceContainerLow": "#150a0e",
+    "surfaceContainer": "#1c0e13", "surfaceContainerHigh": "#2a151d",
+    "surfaceContainerHighest": "#381c26", "onSurface": "#ffffff",
+    "onSurfaceVariant": "#b8a6ab", "primary": "#ff3355",
+    "onPrimary": "#ffffff", "primaryContainer": "#ff3355",
+    "onPrimaryContainer": "#ffffff", "secondary": "#ffb3c2",
+    "secondaryContainer": "#381c26", "onSecondaryContainer": "#ffb3c2",
+    "tertiary": "#ffb3c2", "tertiaryContainer": "#381c26",
+    "onTertiaryContainer": "#ffb3c2", "outline": "#8a5a68",
+    "outlineVariant": "#3a1f28",
+}
+
+def load_palette(mode="system"):
+    try:
+        with open(COLORS_JSON) as f:
+            data = json.load(f)
+        palette = {**FALLBACK,
+                   **{k: v for k, v in data.items() if isinstance(v, str)}}
+    except Exception:
+        palette = dict(FALLBACK)
+    if mode == "pink":
+        palette.update(PINK_OVERRIDES)
+    return palette
+
+def css_for(p):
+    # RyoPulse visual language: tendril cards (14px radius), nav rows on
+    # surfaceContainer, active row lifted + accent border, mono section
+    # labels, heart logo mark in the primary accent.
+    accents = ""
+    for name in ("primary", "secondary", "tertiary"):
+        accents += f"""
+    .hogwarts-accent-{name}.selected {{ border-color: {p[name]}; }}
+    .hogwarts-accent-{name}.selected .hogwarts-avatar {{
+        background: {p[name + 'Container']}; border-color: {p[name]}; }}
+    .hogwarts-accent-{name}.selected .hogwarts-key {{ color: {p[name]}; }}
+    .hogwarts-accent-{name}:hover {{ border-color: {p[name]}; }}
+    """
+    return f"""
+    window, label, button {{ font-family: Geologica, sans-serif; }}
+    .hogwarts-window {{ background: {p['background']}; color: {p['onSurface']}; }}
+    .hogwarts-sidebar {{ background: {p['background']};
+        border-right: 1px solid {p['outlineVariant']}; padding: 14px 8px; }}
+    .hogwarts-sidebar.collapsed {{ padding: 14px 8px; }}
+    .hogwarts-title {{ font-size: 12pt; font-weight: 700; letter-spacing: 1px;
+        color: {p['onSurface']}; }}
+    .hogwarts-title-mark {{ color: {p['primary']}; font-weight: 700;
+        font-size: 13pt; }}
+    .hogwarts-subtitle {{ font-size: 8.5pt; color: {p['onSurfaceVariant']}; }}
+    .hogwarts-section {{ font-family: monospace; font-size: 8pt;
+        letter-spacing: 2px; color: {p['outline']}; margin-top: 16px; }}
+    .hogwarts-section-num {{ color: {p['primary']}; }}
+    .hogwarts-rule {{ background: {p['outlineVariant']}; min-height: 1px;
+        margin: 6px 0 10px 0; }}
+    .hogwarts-muse {{ background: {p['surfaceContainerLow']};
+        border: 1px solid {p['outlineVariant']}; box-shadow: none;
+        border-radius: 14px; padding: 7px 8px; margin: 3px 0;
+        color: {p['onSurfaceVariant']}; }}
+    .hogwarts-muse:hover {{ background: {p['surfaceContainer']};
+        color: {p['onSurface']}; }}
+    .hogwarts-muse.selected {{ background: {p['surfaceContainerHigh']};
+        color: {p['onSurface']}; }}
+    .hogwarts-sidebar.collapsed .hogwarts-muse {{ padding: 6px 4px; }}
+    .hogwarts-sidebar.collapsed .hogwarts-card {{ padding: 6px; }}
+    .hogwarts-avatar {{ background: {p['surfaceContainerHighest']};
+        border: 1px solid {p['outlineVariant']}; border-radius: 999px;
+        min-width: 30px; min-height: 30px; font-size: 13pt; }}
+    .hogwarts-avatar-img {{ border-radius: 999px; }}
+    .hogwarts-name {{ font-size: 10.5pt; font-weight: 700; }}
+    .hogwarts-role {{ font-size: 8pt; color: {p['outline']}; }}
+    .hogwarts-muse.selected .hogwarts-role {{ color: {p['onSurfaceVariant']}; }}
+    .hogwarts-key {{ font-family: monospace; font-size: 7.5pt;
+        color: {p['outline']}; }}
+    .hogwarts-card {{ background: {p['surfaceContainerLow']};
+        border: 1px solid {p['outlineVariant']}; border-radius: 14px;
+        padding: 10px; }}
+    .hogwarts-card:hover {{ border-color: {p['primary']}; }}
+    .hogwarts-profile-name {{ font-size: 9.5pt; font-weight: 700;
+        color: {p['onSurface']}; }}
+    .hogwarts-profile-sub {{ font-size: 8.5pt; color: {p['primary']}; }}
+    .hogwarts-avatar-small {{ background: {p['primaryContainer']};
+        color: {p['onPrimaryContainer']}; border-radius: 999px;
+        font-size: 10pt; font-weight: 700; min-width: 28px; min-height: 28px; }}
+    .hogwarts-tool {{ background: transparent; border: 1px solid transparent;
+        box-shadow: none; border-radius: 8px; padding: 5px 7px;
+        color: {p['onSurfaceVariant']}; font-size: 10pt; }}
+    .hogwarts-tool:hover {{ background: {p['surfaceContainerLow']};
+        border-color: {p['outlineVariant']}; color: {p['onSurface']}; }}
+    .hogwarts-tool.active {{ color: {p['primary']};
+        border-color: {p['primary']}; }}
+    .hogwarts-hint {{ font-family: monospace; font-size: 7.5pt;
+        color: {p['outline']}; }}
+    {accents}
+    """.encode()
+
+class ThemeWatcher:
+    """Reloads app CSS whenever Ryoku's colors.json changes (system
+    mode) or the manual pink mode flips. System is the default."""
+
+    def __init__(self, mode="system"):
+        self.mode = mode if mode in ("system", "pink") else "system"
+        self.provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), self.provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.reload()
+        self._monitor = None
+        if os.path.isdir(os.path.dirname(COLORS_JSON)):
+            f = Gio.File.new_for_path(COLORS_JSON)
+            self._monitor = f.monitor_file(Gio.FileMonitorFlags.NONE, None)
+            self._monitor.connect("changed", self._on_changed)
+
+    def set_mode(self, mode):
+        self.mode = mode if mode in ("system", "pink") else "system"
+        self.reload()
+
+    def reload(self):
+        self.palette = load_palette(self.mode)
+        self.provider.load_from_data(css_for(self.palette))
+
+    def _on_changed(self, *_args):
+        GLib.timeout_add(150, lambda: (self.reload(), False)[1])
 
 # Hosts that may navigate inside the app (Muse + its auth providers).
 IN_APP_SUFFIXES = ("muse.ai", "gstatic.com", "googleapis.com", "google.com",
@@ -63,47 +267,257 @@ def decide_navigation(uri, link_clicked, user_gesture):
 
 class Hogwarts(Adw.Application):
     def __init__(self):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        # Unique app: a second launch presents the existing window
+        # instead of spawning a duplicate sharing the cookie jars.
+        super().__init__(application_id=APP_ID)
         self.views = {}; self.current = None
+        self.muses = load_roster()
+        self.state = self._load_state()
+        self.collapsed = bool(self.state.get("collapsed", False))
+        self.theme_mode = (self.state.get("theme")
+                           if self.state.get("theme") in ("system", "pink")
+                           else "system")
+        self._save_timer = None
+
+    def _load_state(self):
+        try:
+            with open(STATE) as f:
+                state = json.load(f)
+            return state if isinstance(state, dict) else {}
+        except Exception:
+            return {}
+
+    def save_state(self):
+        if not hasattr(self, "win"):
+            return
+        if self.current:
+            self.state["last"] = self.current
+        self.state["collapsed"] = bool(getattr(self, "collapsed", False))
+        self.state["theme"] = getattr(self, "theme_mode", "system")
+        self.state["maximized"] = bool(self.win.is_maximized())
+        if not self.win.is_maximized():
+            width, height = self.win.get_width(), self.win.get_height()
+            if width > 0 and height > 0:
+                self.state["width"] = width
+                self.state["height"] = height
+        try:
+            os.makedirs(DATA, exist_ok=True)
+            with open(STATE, "w") as f:
+                json.dump(self.state, f)
+        except Exception:
+            pass
+
+    def _save_state_soon(self, *_args):
+        if self._save_timer:
+            GLib.source_remove(self._save_timer)
+        self._save_timer = GLib.timeout_add(
+            500, lambda: (setattr(self, "_save_timer", None),
+                          self.save_state(), False)[2])
 
     def do_activate(self):
         if hasattr(self, "win"):
             self.win.present(); return
+        self.theme = ThemeWatcher(self.theme_mode)
         self.win = Adw.ApplicationWindow(application=self, title="Hogwarts")
-        self.win.set_default_size(1280, 820)
+        self.win.add_css_class("hogwarts-window")
+        self.win.set_default_size(int(self.state.get("width") or 1280),
+                                  int(self.state.get("height") or 820))
+        if self.state.get("maximized"):
+            self.win.maximize()
+        self.win.connect("close-request",
+                         lambda *_: (self.save_state(), False)[1])
+        self.win.connect("notify::maximized", self._save_state_soon)
+        self.win.connect("notify::width", self._save_state_soon)
+        self.win.connect("notify::height", self._save_state_soon)
+
+        # Sidebar is fixed-width; the webview stack is the ONLY expanding
+        # child. (A hexpand label inside the sidebar once made the whole
+        # sidebar share extra space and take half the window.)
         split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        side.set_size_request(210, -1)
-        for cls in ("sidebar",): side.add_css_class(cls)
-        title = Gtk.Label(label="🪄 Hogwarts", xalign=0)
-        title.add_css_class("title-3"); title.set_margin_top(12); title.set_margin_start(12); title.set_margin_bottom(8)
-        side.append(title)
+        split.set_homogeneous(False)
+        self.sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.sidebar.set_hexpand(False)
+        self.sidebar.set_vexpand(True)
+        self.sidebar.add_css_class("hogwarts-sidebar")
+        self._collapsible = []  # widgets hidden in rail mode
+
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
+        mark = Gtk.Label(label="🪄"); mark.add_css_class("hogwarts-title-mark")
+        mark.set_tooltip_text("Hogwarts — Balraj + Hogwarts")
+        header.append(mark)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        title = Gtk.Label(label="HOGWARTS", xalign=0)
+        title.add_css_class("hogwarts-title")
+        subtitle = Gtk.Label(label="Balraj + Hogwarts", xalign=0)
+        subtitle.add_css_class("hogwarts-subtitle"); subtitle.set_ellipsize(3)
+        title_box.append(title); title_box.append(subtitle)
+        header.append(title_box)
+        self._collapsible.append(title_box)
+        self.sidebar.append(header)
+
+        section = Gtk.Label(xalign=0)
+        section.set_markup('<span>01</span> · STAFF')
+        section.add_css_class("hogwarts-section")
+        self.sidebar.append(section)
+        self._collapsible.append(section)
+        rule = Gtk.Box(); rule.add_css_class("hogwarts-rule")
+        self.sidebar.append(rule)
+        self._collapsible.append(rule)
+
         self.buttons = {}
-        for i, m in enumerate(MUSES):
+        for i, m in enumerate(self.muses):
             b = Gtk.Button()
-            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            box.append(Gtk.Label(label=m["emoji"]))
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            avatar = self._avatar(m)
+            avatar.set_halign(Gtk.Align.CENTER)
+            box.append(avatar)
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            n = Gtk.Label(label=m["name"], xalign=0); n.add_css_class("heading")
-            r = Gtk.Label(label=m["role"], xalign=0); r.add_css_class("caption"); r.add_css_class("dim-label")
-            vb.append(n); vb.append(r); box.append(vb); b.set_child(box)
-            b.add_css_class("flat"); b.set_margin_start(8); b.set_margin_end(8)
+            vb.set_hexpand(True)
+            n = Gtk.Label(label=m["name"], xalign=0)
+            n.add_css_class("hogwarts-name")
+            n.set_ellipsize(3)  # Pango.EllipsizeMode.END
+            vb.append(n)
+            if m["role"]:
+                r = Gtk.Label(label=m["role"], xalign=0)
+                r.add_css_class("hogwarts-role")
+                r.set_ellipsize(3)
+                vb.append(r)
+            box.append(vb)
+            self._collapsible.append(vb)
+            if i < 9:
+                key = Gtk.Label(label=f"^{i + 1}")
+                key.add_css_class("hogwarts-key")
+                key.set_valign(Gtk.Align.CENTER)
+                box.append(key)
+                self._collapsible.append(key)
+            b.set_child(box)
+            b.add_css_class("hogwarts-muse")
+            b.add_css_class(f"hogwarts-accent-{m['accent']}")
+            tip = m["name"] + (f" — {m['role']}" if m["role"] else "")
+            if i < 9:
+                tip += f"  (Ctrl+{i + 1})"
+            b.set_tooltip_text(tip)
             b.connect("clicked", lambda _b, mid=m["id"]: self.switch(mid))
-            side.append(b); self.buttons[m["id"]] = b
-        hint = Gtk.Label(label="Ctrl+1/2/3 switch\nCtrl+Tab cycle", xalign=0)
-        hint.add_css_class("caption"); hint.add_css_class("dim-label")
-        hint.set_margin_start(12); hint.set_margin_top(12); side.append(hint)
-        split.append(side); split.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-        self.stack = Gtk.Stack(); self.stack.set_hexpand(True); self.stack.set_vexpand(True)
+            self.sidebar.append(b); self.buttons[m["id"]] = b
+
+        spacer = Gtk.Box(); spacer.set_vexpand(True)
+        self.sidebar.append(spacer)
+
+        # RyoPulse-style profile card + tools (collapse / pink theme).
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card.add_css_class("hogwarts-card")
+        heart = Gtk.Label(label="♥")
+        heart.add_css_class("hogwarts-avatar-small")
+        heart.set_valign(Gtk.Align.CENTER)
+        card.append(heart)
+        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        names.set_hexpand(True)
+        pname = Gtk.Label(label="Staff room", xalign=0)
+        pname.add_css_class("hogwarts-profile-name"); pname.set_ellipsize(3)
+        psub = Gtk.Label(label="● Mod+S toggle", xalign=0)
+        psub.add_css_class("hogwarts-profile-sub"); psub.set_ellipsize(3)
+        names.append(pname); names.append(psub)
+        card.append(names)
+        self._collapsible.append(names)
+        self.sidebar.append(card)
+
+        tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.tools = tools
+        tools.set_halign(Gtk.Align.CENTER)
+        self.collapse_btn = Gtk.Button(label="⇤")
+        self.collapse_btn.add_css_class("hogwarts-tool")
+        self.collapse_btn.set_tooltip_text("Collapse sidebar (Ctrl+B)")
+        self.collapse_btn.connect("clicked",
+                                  lambda *_: self.set_collapsed(not self.collapsed))
+        tools.append(self.collapse_btn)
+        self.theme_btn = Gtk.Button(label="♥")
+        self.theme_btn.add_css_class("hogwarts-tool")
+        self.theme_btn.set_tooltip_text(
+            "Pink theme (manual; system/matugen is the default)")
+        self.theme_btn.connect("clicked", lambda *_: self.toggle_theme())
+        tools.append(self.theme_btn)
+        self.sidebar.append(tools)
+
+        last_key = min(len(self.muses), 9)
+        hint_text = (f"Ctrl+1–{last_key} switch · Ctrl+Tab\n"
+                     "Ctrl+B sidebar · Mod+S"
+                     if last_key > 1 else "Ctrl+B sidebar · Mod+S")
+        hint = Gtk.Label(label=hint_text, xalign=0)
+        hint.add_css_class("hogwarts-hint"); hint.set_ellipsize(3)
+        hint.set_margin_top(8)
+        self.sidebar.append(hint)
+        self._collapsible.append(hint)
+
+        # Cap the sidebar allocation exactly: size_request is only a
+        # minimum and content natural width would otherwise win.
+        self.sidebar_scroller = Gtk.ScrolledWindow()
+        self.sidebar_scroller.set_policy(Gtk.PolicyType.NEVER,
+                                         Gtk.PolicyType.AUTOMATIC)
+        self.sidebar_scroller.set_propagate_natural_width(False)
+        self.sidebar_scroller.set_hexpand(False)
+        self.sidebar_scroller.set_child(self.sidebar)
+        split.append(self.sidebar_scroller)
+        self.stack = Gtk.Stack()
+        self.stack.set_hexpand(True); self.stack.set_vexpand(True)
         split.append(self.stack)
         self.win.set_content(split)
         keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.on_key); self.win.add_controller(keys)
-        last = "dumbledore"
-        try: last = json.load(open(STATE)).get("last", last)
-        except Exception: pass
-        if last not in self.buttons: last = "dumbledore"
+        self._apply_collapsed()
+        self._apply_theme_button()
+        last = self.state.get("last") or self.muses[0]["id"]
+        if last not in self.buttons:
+            last = self.muses[0]["id"]
         self.switch(last); self.win.present()
+
+    def _apply_collapsed(self):
+        width = SIDEBAR_COLLAPSED if self.collapsed else SIDEBAR_EXPANDED
+        self.sidebar.set_size_request(width, -1)
+        self.sidebar_scroller.set_min_content_width(width)
+        self.sidebar_scroller.set_max_content_width(width)
+        self.sidebar.set_hexpand(False)
+        if self.collapsed:
+            self.sidebar.add_css_class("collapsed")
+        else:
+            self.sidebar.remove_css_class("collapsed")
+        for widget in self._collapsible:
+            widget.set_visible(not self.collapsed)
+        self.tools.set_orientation(
+            Gtk.Orientation.VERTICAL if self.collapsed
+            else Gtk.Orientation.HORIZONTAL)
+        self.collapse_btn.set_label("⇥" if self.collapsed else "⇤")
+        self.collapse_btn.set_tooltip_text(
+            "Expand sidebar (Ctrl+B)" if self.collapsed
+            else "Collapse sidebar (Ctrl+B)")
+
+    def set_collapsed(self, collapsed):
+        self.collapsed = bool(collapsed)
+        self._apply_collapsed()
+        self.save_state()
+
+    def _apply_theme_button(self):
+        if self.theme_mode == "pink":
+            self.theme_btn.add_css_class("active")
+        else:
+            self.theme_btn.remove_css_class("active")
+
+    def toggle_theme(self):
+        self.theme_mode = "pink" if self.theme_mode == "system" else "system"
+        self.theme.set_mode(self.theme_mode)
+        self._apply_theme_button()
+        self.save_state()
+
+    def _avatar(self, m):
+        if m["avatar"] and os.path.isfile(m["avatar"]):
+            img = Gtk.Image.new_from_file(m["avatar"])
+            img.set_pixel_size(30)
+            img.add_css_class("hogwarts-avatar-img")
+            return img
+        label = Gtk.Label(label=m["emoji"] or m["name"][:1].upper())
+        label.add_css_class("hogwarts-avatar")
+        label.set_valign(Gtk.Align.CENTER)
+        return label
 
     def make_view(self, m):
         data = os.path.join(DATA, m["id"]); cache = os.path.join(CACHE, m["id"])
@@ -126,7 +540,7 @@ class Hogwarts(Adw.Application):
         view.connect("decide-policy", self.on_policy)
         view.connect("permission-request", lambda v, req: (req.allow(), True)[1])
         view.connect("create", self.on_create)
-        view.load_uri("https://muse.ai")
+        view.load_uri(m["start_url"])
         return view
 
     def _verdict(self, action):
@@ -169,24 +583,25 @@ class Hogwarts(Adw.Application):
         download.connect("decide-destination", dest)
 
     def switch(self, mid):
-        m = next(x for x in MUSES if x["id"] == mid)
+        m = next(x for x in self.muses if x["id"] == mid)
         if mid not in self.views:
             v = self.make_view(m); self.views[mid] = v; self.stack.add_named(v, mid)
         self.stack.set_visible_child_name(mid); self.current = mid
         for k, b in self.buttons.items():
-            (b.add_css_class if k == mid else b.remove_css_class)("suggested-action")
+            (b.add_css_class if k == mid else b.remove_css_class)("selected")
         self.win.set_title(f"Hogwarts — {m['name']}")
-        os.makedirs(DATA, exist_ok=True)
-        json.dump({"last": mid}, open(STATE, "w"))
+        self.save_state()
         self.views[mid].grab_focus()
 
     def on_key(self, ctrl, keyval, keycode, state):
         if not (state & Gdk.ModifierType.CONTROL_MASK): return False
         name = Gdk.keyval_name(keyval) or ""
-        if name in ("1", "2", "3"):
-            self.switch(MUSES[int(name) - 1]["id"]); return True
+        if name.lower() == "b":
+            self.set_collapsed(not self.collapsed); return True
+        if name.isdigit() and 1 <= int(name) <= min(len(self.muses), 9):
+            self.switch(self.muses[int(name) - 1]["id"]); return True
         if name in ("Tab", "ISO_Left_Tab"):
-            ids = [m["id"] for m in MUSES]
+            ids = [m["id"] for m in self.muses]
             step = -1 if state & Gdk.ModifierType.SHIFT_MASK else 1
             self.switch(ids[(ids.index(self.current) + step) % len(ids)]); return True
         return False
