@@ -92,7 +92,7 @@ class Hogwarts(Adw.Application):
                     or host.endswith("facebook.com") or host.endswith("meta.com") or host.endswith("instagram.com")):
                 Gio.AppInfo.launch_default_for_uri(uri, None); decision.ignore(); return True
         if dtype == WebKit.PolicyDecisionType.RESPONSE:
-            if not decision.get_response().is_mime_type_supported():
+            if not decision.is_mime_type_supported():
                 decision.download(); return True
         return False
 
