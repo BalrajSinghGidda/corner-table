@@ -109,6 +109,14 @@ class Hogwarts(Adw.Application):
         data = os.path.join(DATA, m["id"]); cache = os.path.join(CACHE, m["id"])
         os.makedirs(data, exist_ok=True); os.makedirs(cache, exist_ok=True)
         session = WebKit.NetworkSession.new(data, cache)
+        # NetworkSession alone keeps cookies in memory only: without
+        # persistent storage every restart is a fresh logout (found
+        # 2026-12-27 after Balraj signed in and relaunched to a login
+        # page). Store each Muse's cookies in its own sqlite jar.
+        cookies = session.get_cookie_manager()
+        cookies.set_accept_policy(WebKit.CookieAcceptPolicy.ALWAYS)
+        cookies.set_persistent_storage(os.path.join(data, "cookies.sqlite"),
+                                       WebKit.CookiePersistentStorage.SQLITE)
         session.connect("download-started", self.on_download)
         view = WebKit.WebView(network_session=session)
         s = view.get_settings()
