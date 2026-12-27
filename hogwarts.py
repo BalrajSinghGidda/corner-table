@@ -270,7 +270,7 @@ class Hogwarts(Adw.Application):
         # Unique app: a second launch presents the existing window
         # instead of spawning a duplicate sharing the cookie jars.
         super().__init__(application_id=APP_ID)
-        self.views = {}; self.current = None
+        self.views = {}; self.current = None; self._preload_queue = []
         self.muses = load_roster()
         self.state = self._load_state()
         self.collapsed = bool(self.state.get("collapsed", False))
@@ -470,6 +470,13 @@ class Hogwarts(Adw.Application):
         if last not in self.buttons:
             last = self.muses[0]["id"]
         self.switch(last); self.win.present()
+        # Preload the other Muses in the background, staggered so the
+        # first pane paints first. Lazy-creating a webview on first
+        # switch made that switch feel slow (Balraj, 2026-12-27);
+        # with every view warm, switching is instant.
+        self._preload_queue = [m["id"] for m in self.muses if m["id"] != last]
+        if self._preload_queue:
+            GLib.timeout_add(600, self._preload_next)
 
     def _apply_collapsed(self):
         width = SIDEBAR_COLLAPSED if self.collapsed else SIDEBAR_EXPANDED
@@ -582,10 +589,25 @@ class Hogwarts(Adw.Application):
             dl.set_destination(path)
         download.connect("decide-destination", dest)
 
+    def ensure_view(self, mid):
+        if mid not in self.views:
+            m = next(x for x in self.muses if x["id"] == mid)
+            v = self.make_view(m); self.views[mid] = v; self.stack.add_named(v, mid)
+        return self.views[mid]
+
+    def _preload_next(self):
+        while self._preload_queue:
+            mid = self._preload_queue.pop(0)
+            if mid not in self.views:
+                self.ensure_view(mid)
+                break
+        if self._preload_queue:
+            GLib.timeout_add(700, self._preload_next)
+        return False
+
     def switch(self, mid):
         m = next(x for x in self.muses if x["id"] == mid)
-        if mid not in self.views:
-            v = self.make_view(m); self.views[mid] = v; self.stack.add_named(v, mid)
+        self.ensure_view(mid)
         self.stack.set_visible_child_name(mid); self.current = mid
         for k, b in self.buttons.items():
             (b.add_css_class if k == mid else b.remove_css_class)("selected")
