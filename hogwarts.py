@@ -5,7 +5,9 @@ Phase 1: live matugen theming (RyoPulse-inspired sidebar; pink is a
 manual-only option, system/matugen is the default), config-driven
 roster (~/.config/hogwarts/muses.json), collapsible sidebar
 (Ctrl+B), window-state memory, Mod+S toggle (hogwarts-toggle + its
-own Umbriel scratchpad).
+own Umbriel scratchpad). Phase 2: web notifications forwarded to the
+desktop (coalesced per Muse, click opens that Muse) + attention
+badge on the sidebar card, cleared on switch.
 """
 import json, os, sys
 import gi
@@ -90,6 +92,7 @@ FALLBACK = {
     "onSurfaceVariant": "#bdc6c8", "primary": "#80d0df",
     "onPrimary": "#002c33", "primaryContainer": "#00454f",
     "onPrimaryContainer": "#9eedfd", "secondary": "#bdc6c8",
+    "onSecondary": "#283032", "onTertiary": "#482a08",
     "secondaryContainer": "#2a2f30", "onSecondaryContainer": "#dde2e4",
     "tertiary": "#ecbb92", "tertiaryContainer": "#3a2a1c",
     "onTertiaryContainer": "#ecbb92", "outline": "#858e90",
@@ -106,6 +109,7 @@ PINK_OVERRIDES = {
     "onSurfaceVariant": "#b8a6ab", "primary": "#ff3355",
     "onPrimary": "#ffffff", "primaryContainer": "#ff3355",
     "onPrimaryContainer": "#ffffff", "secondary": "#ffb3c2",
+    "onSecondary": "#5c1020", "onTertiary": "#5c1020",
     "secondaryContainer": "#381c26", "onSecondaryContainer": "#ffb3c2",
     "tertiary": "#ffb3c2", "tertiaryContainer": "#381c26",
     "onTertiaryContainer": "#ffb3c2", "outline": "#8a5a68",
@@ -136,6 +140,9 @@ def css_for(p):
         background: {p[name + 'Container']}; border-color: {p[name]}; }}
     .hogwarts-accent-{name}.selected .hogwarts-key {{ color: {p[name]}; }}
     .hogwarts-accent-{name}:hover {{ border-color: {p[name]}; }}
+    .hogwarts-accent-{name}.attention {{ border-color: {p[name]}; }}
+    .hogwarts-accent-{name} .hogwarts-badge {{
+        background: {p[name]}; color: {p['on' + name.capitalize()]}; }}
     """
     return f"""
     window, label, button {{ font-family: Geologica, sans-serif; }}
@@ -172,6 +179,9 @@ def css_for(p):
     .hogwarts-muse.selected .hogwarts-role {{ color: {p['onSurfaceVariant']}; }}
     .hogwarts-key {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
+    .hogwarts-badge {{ border-radius: 999px; min-width: 16px;
+        min-height: 16px; padding: 0 4px; font-size: 7.5pt;
+        font-weight: 700; }}
     .hogwarts-card {{ background: {p['surfaceContainerLow']};
         border: 1px solid {p['outlineVariant']}; border-radius: 14px;
         padding: 10px; }}
@@ -234,6 +244,10 @@ TRACKING_SUFFIXES = ("fbthirdpartypixel.com", "connect.facebook.net",
                      "doubleclick.net", "googlesyndication.com",
                      "google-analytics.com", "googletagmanager.com")
 
+# Hosts where Hogwarts proactively grants web-notification permission
+# (see _on_load_changed). Only muse.ai itself, not auth providers.
+NOTIFICATION_GRANT_HOSTS = ("muse.ai",)
+
 def host_of(uri):
     try:
         return (GLib.Uri.parse(uri, GLib.UriFlags.NONE).get_host() or "").lower()
@@ -265,12 +279,58 @@ def decide_navigation(uri, link_clicked, user_gesture):
         return "external" if link_clicked else "ignore"
     return "ignore"
 
+# --- Attention badges / notification decisions (pure, unit-tested) ------
+#
+# muse.ai has not been shown to expose an unread count in its document
+# title or favicon (observed titles are chat titles like "Chat — <name>"),
+# so there is deliberately NO title-based badging: ordinary title changes
+# must never badge. Badges come only from real web notifications
+# (WebKit show-notification), which depend on muse.ai firing the
+# Notification API — that part cannot be forced from outside.
+
+def notification_decision(mid, current, window_active, window_mapped):
+    """Return (badge, desktop) for a web notification from Muse `mid`.
+
+    Looking straight at that Muse (current pane, window focused and
+    mapped) -> neither: he already sees it. A non-current Muse ->
+    badge + desktop popup. The current Muse while the window is
+    hidden/unfocused -> desktop popup only (no badge to clear later,
+    he is already on that pane when he returns).
+    """
+    if mid == current and window_active and window_mapped:
+        return (False, False)
+    if mid != current:
+        return (True, True)
+    return (False, True)
+
+class AttentionState:
+    """Per-Muse unseen-notification counts. Roster-agnostic: any id
+    from muses.json works, nothing hardcoded."""
+
+    def __init__(self):
+        self.counts = {}
+
+    def notify(self, mid, current, window_active, window_mapped):
+        badge, desktop = notification_decision(
+            mid, current, window_active, window_mapped)
+        if badge:
+            self.counts[mid] = self.counts.get(mid, 0) + 1
+        return badge, desktop
+
+    def clear(self, mid):
+        self.counts.pop(mid, None)
+
+    def count(self, mid):
+        return self.counts.get(mid, 0)
+
 class Hogwarts(Adw.Application):
     def __init__(self):
         # Unique app: a second launch presents the existing window
         # instead of spawning a duplicate sharing the cookie jars.
         super().__init__(application_id=APP_ID)
         self.views = {}; self.current = None; self._preload_queue = []
+        self.attention = AttentionState(); self.badges = {}
+        self._base_tooltips = {}
         self.muses = load_roster()
         self.state = self._load_state()
         self.collapsed = bool(self.state.get("collapsed", False))
@@ -317,6 +377,11 @@ class Hogwarts(Adw.Application):
     def do_activate(self):
         if hasattr(self, "win"):
             self.win.present(); return
+        # Desktop-notification click target: present + switch to Muse.
+        open_muse = Gio.SimpleAction.new(
+            "open-muse", GLib.VariantType.new("s"))
+        open_muse.connect("activate", self._on_open_muse)
+        self.add_action(open_muse)
         self.theme = ThemeWatcher(self.theme_mode)
         self.win = Adw.ApplicationWindow(application=self, title="Hogwarts")
         self.win.add_css_class("hogwarts-window")
@@ -370,7 +435,18 @@ class Hogwarts(Adw.Application):
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             avatar = self._avatar(m)
             avatar.set_halign(Gtk.Align.CENTER)
-            box.append(avatar)
+            # Attention badge overlays the avatar corner so it stays
+            # visible in the 60px collapsed rail too.
+            overlay = Gtk.Overlay()
+            overlay.set_child(avatar)
+            badge = Gtk.Label(label="")
+            badge.add_css_class("hogwarts-badge")
+            badge.set_halign(Gtk.Align.END)
+            badge.set_valign(Gtk.Align.START)
+            badge.set_visible(False)
+            overlay.add_overlay(badge)
+            self.badges[m["id"]] = badge
+            box.append(overlay)
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             vb.set_hexpand(True)
             n = Gtk.Label(label=m["name"], xalign=0)
@@ -397,6 +473,7 @@ class Hogwarts(Adw.Application):
             if i < 9:
                 tip += f"  (Ctrl+{i + 1})"
             b.set_tooltip_text(tip)
+            self._base_tooltips[m["id"]] = tip
             b.connect("clicked", lambda _b, mid=m["id"]: self.switch(mid))
             self.sidebar.append(b); self.buttons[m["id"]] = b
 
@@ -546,7 +623,13 @@ class Hogwarts(Adw.Application):
         s.set_javascript_can_access_clipboard(True)
         view.connect("decide-policy", self.on_policy)
         view.connect("permission-request", lambda v, req: (req.allow(), True)[1])
+        view.connect("query-permission-state", self.on_query_permission)
         view.connect("create", self.on_create)
+        view.connect("load-changed",
+                     lambda v, ev, mid=m["id"]: self._on_load_changed(v, ev))
+        view.connect("show-notification",
+                     lambda v, notif, mid=m["id"]:
+                     self.on_web_notification(mid, notif))
         view.load_uri(m["start_url"])
         return view
 
@@ -555,6 +638,16 @@ class Hogwarts(Adw.Application):
         uri = (req.get_uri() if req else None) or ""
         link_clicked = action.get_navigation_type() == WebKit.NavigationType.LINK_CLICKED
         return uri, decide_navigation(uri, link_clicked, action.is_user_gesture())
+
+    def on_query_permission(self, view, query):
+        # Pre-grant web notifications for Muse panes: without this,
+        # Notification.permission reads "denied" (no user gesture in an
+        # embedded webview) and muse.ai would never fire one. Balraj
+        # asked for notifications; other permissions keep WebKit defaults.
+        if query.get_name() == "notifications":
+            query.finish(WebKit.PermissionState.GRANTED)
+            return True
+        return False
 
     def on_create(self, view, action):
         # New-window requests (target=_blank, window.open): same rules as
@@ -589,6 +682,81 @@ class Hogwarts(Adw.Application):
             dl.set_destination(path)
         download.connect("decide-destination", dest)
 
+    def _window_state(self):
+        if not hasattr(self, "win"):
+            return (False, False)
+        return (bool(self.win.is_active()), bool(self.win.get_mapped()))
+
+    def _on_load_changed(self, view, event):
+        # Grant notification permission once per pane. WebKit only
+        # prompts for Notification.requestPermission() during a user
+        # gesture, and evaluate_javascript runs in that context; without
+        # this, permission stays default/denied in an embedded webview
+        # and muse.ai could never fire a notification even if it tries.
+        # Balraj opted into notifications (Phase 2), so grant silently
+        # for muse.ai pages only.
+        if event != WebKit.LoadEvent.FINISHED:
+            return
+        if getattr(view, "_hogwarts_notif_granted", False):
+            return
+        if not _host_matches(host_of(view.get_uri() or ""),
+                             NOTIFICATION_GRANT_HOSTS):
+            return
+        view._hogwarts_notif_granted = True
+        view.evaluate_javascript(
+            "if (window.Notification && Notification.permission === 'default')"
+            " Notification.requestPermission();",
+            -1, None, None, None, None)
+
+    def on_web_notification(self, mid, web_notif):
+        """Forward a muse.ai web notification: badge the sidebar card
+        and/or raise one coalesced desktop notification per Muse.
+        Always handled (True) so WebKit never shows its own duplicate."""
+        active, mapped = self._window_state()
+        badge, desktop = self.attention.notify(
+            mid, self.current, active, mapped)
+        if badge:
+            self._refresh_badge(mid)
+        if desktop:
+            muse = next((m for m in self.muses if m["id"] == mid), None)
+            name = muse["name"] if muse else mid
+            title = (web_notif.get_title() or "").strip()
+            body = (web_notif.get_body() or "").strip()
+            notif = Gio.Notification.new(
+                f"{name} — {title}" if title and title != name else name)
+            if body:
+                notif.set_body(body)
+            notif.set_icon(Gio.ThemedIcon.new(APP_ID))
+            notif.set_default_action_and_target(
+                "app.open-muse", GLib.Variant("s", mid))
+            # Stable id per Muse: repeats replace, never stack.
+            self.send_notification(f"hogwarts-{mid}", notif)
+        return True
+
+    def _on_open_muse(self, _action, param):
+        mid = param.get_string() if param else ""
+        if mid in self.buttons:
+            self.switch(mid)
+        if hasattr(self, "win"):
+            self.win.present()
+
+    def _refresh_badge(self, mid):
+        count = self.attention.count(mid)
+        badge = self.badges.get(mid)
+        if badge is not None:
+            badge.set_label(str(count) if count <= 9 else "9+")
+            badge.set_visible(count > 0)
+        button = self.buttons.get(mid)
+        if button is not None:
+            if count > 0:
+                button.add_css_class("attention")
+                button.set_tooltip_text(
+                    self._base_tooltips.get(mid, mid)
+                    + f"  ·  {count} waiting")
+            else:
+                button.remove_css_class("attention")
+                button.set_tooltip_text(self._base_tooltips.get(mid, mid))
+
     def ensure_view(self, mid):
         if mid not in self.views:
             m = next(x for x in self.muses if x["id"] == mid)
@@ -609,6 +777,9 @@ class Hogwarts(Adw.Application):
         m = next(x for x in self.muses if x["id"] == mid)
         self.ensure_view(mid)
         self.stack.set_visible_child_name(mid); self.current = mid
+        if self.attention.count(mid):
+            self.attention.clear(mid); self._refresh_badge(mid)
+        self.withdraw_notification(f"hogwarts-{mid}")
         for k, b in self.buttons.items():
             (b.add_css_class if k == mid else b.remove_css_class)("selected")
         self.win.set_title(f"Hogwarts — {m['name']}")
