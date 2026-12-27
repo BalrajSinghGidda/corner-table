@@ -88,7 +88,8 @@ class Hogwarts(Adw.Application):
             uri = decision.get_navigation_action().get_request().get_uri() or ""
             host = GLib.Uri.parse(uri, GLib.UriFlags.NONE).get_host() or ""
             if uri.startswith("http") and not (host == "muse.ai" or host.endswith(".muse.ai")
-                    or "google." in host or host.endswith("gstatic.com") or host.endswith("googleapis.com")):
+                    or "google." in host or host.endswith("gstatic.com") or host.endswith("googleapis.com")
+                    or host.endswith("facebook.com") or host.endswith("meta.com") or host.endswith("instagram.com")):
                 Gio.AppInfo.launch_default_for_uri(uri, None); decision.ignore(); return True
         if dtype == WebKit.PolicyDecisionType.RESPONSE:
             if not decision.get_response().is_mime_type_supported():
