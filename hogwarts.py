@@ -18,6 +18,49 @@ MUSES = [
     {"id": "ronald", "name": "Ronald", "role": "Life ops", "emoji": "🧡"},
 ]
 
+# Hosts that may navigate inside the app (Muse + its auth providers).
+IN_APP_SUFFIXES = ("muse.ai", "gstatic.com", "googleapis.com", "google.com",
+                   "facebook.com", "meta.com", "meta.ai", "instagram.com",
+                   "appleid.apple.com")
+# Marketing/tracking hosts: never navigate to them, never hand them to
+# the system browser. muse.ai loads a Meta pixel that tries to navigate
+# to fbthirdpartypixel.com on page load; treating that as an "external
+# link" sprayed Chrome tabs everywhere (2026-12-27).
+TRACKING_SUFFIXES = ("fbthirdpartypixel.com", "connect.facebook.net",
+                     "doubleclick.net", "googlesyndication.com",
+                     "google-analytics.com", "googletagmanager.com")
+
+def host_of(uri):
+    try:
+        return (GLib.Uri.parse(uri, GLib.UriFlags.NONE).get_host() or "").lower()
+    except Exception:
+        return ""
+
+def _host_matches(host, suffixes):
+    return any(host == s or host.endswith("." + s) for s in suffixes)
+
+def decide_navigation(uri, link_clicked, user_gesture):
+    """Return 'allow' (in-app), 'external' (system browser) or 'ignore'.
+
+    Only an explicit user click on a link may open the system browser.
+    Redirects, JS/pixel navigations and other non-click traffic to
+    non-app hosts are dropped silently instead of spawning Chrome tabs.
+    """
+    if not uri:
+        return "ignore"
+    if uri.startswith(("about:", "data:", "blob:")):
+        return "allow"
+    host = host_of(uri)
+    if _host_matches(host, TRACKING_SUFFIXES):
+        return "ignore"
+    if uri.startswith(("http://", "https://")):
+        if _host_matches(host, IN_APP_SUFFIXES) or ".google." in host:
+            return "allow"
+        return "external" if (link_clicked and user_gesture) else "ignore"
+    if uri.startswith(("mailto:", "tel:")):
+        return "external" if link_clicked else "ignore"
+    return "ignore"
+
 class Hogwarts(Adw.Application):
     def __init__(self):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
@@ -78,19 +121,34 @@ class Hogwarts(Adw.Application):
         view.load_uri("https://muse.ai")
         return view
 
+    def _verdict(self, action):
+        req = action.get_request()
+        uri = (req.get_uri() if req else None) or ""
+        link_clicked = action.get_navigation_type() == WebKit.NavigationType.LINK_CLICKED
+        return uri, decide_navigation(uri, link_clicked, action.is_user_gesture())
+
     def on_create(self, view, action):
-        req = action.get_request(); uri = req.get_uri() if req else None
-        if uri: Gio.AppInfo.launch_default_for_uri(uri, None)
+        # New-window requests (target=_blank, window.open): same rules as
+        # navigation. In-app/auth popups load in this pane; only a real
+        # link click to an outside site goes to the system browser.
+        uri, verdict = self._verdict(action)
+        if verdict == "external":
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+        elif verdict == "allow" and uri.startswith("http"):
+            view.load_uri(uri)
         return None
 
     def on_policy(self, view, decision, dtype):
-        if dtype == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
-            uri = decision.get_navigation_action().get_request().get_uri() or ""
-            host = GLib.Uri.parse(uri, GLib.UriFlags.NONE).get_host() or ""
-            if uri.startswith("http") and not (host == "muse.ai" or host.endswith(".muse.ai")
-                    or "google." in host or host.endswith("gstatic.com") or host.endswith("googleapis.com")
-                    or host.endswith("facebook.com") or host.endswith("meta.com") or host.endswith("instagram.com")):
-                Gio.AppInfo.launch_default_for_uri(uri, None); decision.ignore(); return True
+        if dtype in (WebKit.PolicyDecisionType.NAVIGATION_ACTION,
+                     WebKit.PolicyDecisionType.NEW_WINDOW_ACTION):
+            uri, verdict = self._verdict(decision.get_navigation_action())
+            if verdict == "allow":
+                if dtype == WebKit.PolicyDecisionType.NEW_WINDOW_ACTION and uri.startswith("http"):
+                    view.load_uri(uri); decision.ignore(); return True
+                return False
+            if verdict == "external":
+                Gio.AppInfo.launch_default_for_uri(uri, None)
+            decision.ignore(); return True
         if dtype == WebKit.PolicyDecisionType.RESPONSE:
             if not decision.is_mime_type_supported():
                 decision.download(); return True
