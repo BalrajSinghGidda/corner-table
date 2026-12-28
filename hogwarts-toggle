@@ -6,7 +6,7 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export UMBRIEL_SOCKET="${UMBRIEL_SOCKET:-$XDG_RUNTIME_DIR/umbriel-wayland-0.sock}"
 APP_ID="ai.muse.Hogwarts"
 STATE="${XDG_CACHE_HOME:-$HOME/.cache}/hogwarts-toggle-state"
-LAUNCH=("$HOME/.local/bin/hogwarts")
+if command -v hogwarts >/dev/null 2>&1; then LAUNCH=(hogwarts); else LAUNCH=("$HOME/.local/bin/hogwarts"); fi
 line=$(umbriel windows 2>/dev/null | grep -F "$APP_ID" | head -n1)
 if [[ -z $line ]]; then
     echo shown > "$STATE"

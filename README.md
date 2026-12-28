@@ -67,3 +67,6 @@ switching is instant, and stay alive after.
   do not delete the data dirs or everyone signs in again.
 - Permissions (mic/camera/notifications) auto-allowed in prototype.
 - User-agent is set to a current Chrome UA (noted deliberately).
+
+## License
+MIT — see [LICENSE](LICENSE).

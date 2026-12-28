@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Hogwarts
+Comment=One window for all of Balraj's Muses
+Exec=hogwarts
+Icon=ai.muse.Hogwarts
+Terminal=false
+Categories=Network;Chat;
+StartupWMClass=ai.muse.Hogwarts
