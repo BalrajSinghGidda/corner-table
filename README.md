@@ -13,7 +13,11 @@ switching is instant, and stay alive after.
   Geologica. System/matugen is the default; the ♥ button toggles
   RyoPulse's pink theme manually (persisted, never default).
 - **Sidebar:** fixed width — 200px expanded, 60px collapsed rail —
-  never proportional; the webview stack is the only expanding child.
+  never proportional; the pane overlay is the only expanding child.
+  All panes stay mapped in that overlay (background panes opacity 0,
+  no input/focus): Gtk.Stack unmapped them, and muse.ai then never
+  rendered or live-updated a background transcript, so badges could
+  never fire (live-tested 2026-12-28, fixed same day).
   Collapse with the ⇤ button or Ctrl+B; Muses stay one click away on
   the rail. Collapsed state persists.
 - **Roster:** `~/.config/hogwarts/muses.json` (seeded with Dumbledore,

@@ -401,7 +401,14 @@ DOM_OBSERVER_JS = r"""
           var n = snapshot();
           stable = (n === lastCount) ? stable + 1 : 0;
           lastCount = n; waited += 700;
-          if (stable >= needStable || waited >= 8000) {
+          // On load, don't arm on an empty transcript: panes stay
+          // mapped now, so history renders during preload and the
+          // baseline must capture it (arming at 0 then treating the
+          // first render as attention badged history / swallowed the
+          // real message). Genuinely empty panes arm at the cap.
+          var cap = document.querySelector('[role="log"]') ? 12000 : 30000;
+          var ready = (reason !== 'load' || n > 0 || waited >= cap);
+          if ((stable >= needStable && ready) || waited >= cap) {
             armed = true;
             var it = items();
             post({type: 'dom-ready', reason: reason,
@@ -471,23 +478,11 @@ DOM_OBSERVER_JS = r"""
         var gone = 0;
         seen.forEach(function (id) { if (!present.has(id)) gone++; });
         if (fresh.length >= 3 || (seen.size > 4 && gone > seen.size / 2)) {
-          // First-ever render (baseline was empty): hidden panes do
-          // not render their transcript on preload (observed live
-          // 2026-12-28: 0 messages after 40s), so a background pane
-          // suddenly rendering means something arrived — treat it as
-          // attention. Native suppression still protects the case
-          // where he just switched to that pane himself. A
-          // discontinuity with a non-empty baseline is a chat switch:
-          // re-baseline silently.
-          var firstRender = (seen.size === 0);
+          // Discontinuity = chat switch or late history render:
+          // re-baseline silently. (Panes stay mapped now, so history
+          // renders at preload and is captured by the load baseline;
+          // a bulk render is never a new message.)
           baseline('discontinuity');
-          if (firstRender) {
-            var assistants = fresh.filter(function (el) {
-              return role(el) === 'assistant';
-            });
-            if (assistants.length) scheduleReport(
-              assistants[assistants.length - 1]);
-          }
           return;
         }
         var lastEl = lastId ? document.querySelector(
@@ -731,9 +726,19 @@ class Hogwarts(Adw.Application):
         self.sidebar_scroller.set_hexpand(False)
         self.sidebar_scroller.set_child(self.sidebar)
         split.append(self.sidebar_scroller)
-        self.stack = Gtk.Stack()
-        self.stack.set_hexpand(True); self.stack.set_vexpand(True)
-        split.append(self.stack)
+        # All panes stay MAPPED in an overlay, only the current one
+        # opaque/interactive. Gtk.Stack unmaps non-visible children,
+        # and muse.ai then never renders a background pane's
+        # transcript or applies live updates to it — the DOM observer
+        # saw 0 messages until Balraj switched there, whereupon
+        # suppression killed the badge (live-tested 2026-12-28).
+        self.pane_overlay = Gtk.Overlay()
+        self.pane_overlay.set_hexpand(True)
+        self.pane_overlay.set_vexpand(True)
+        placeholder = Gtk.Box()
+        placeholder.set_hexpand(True); placeholder.set_vexpand(True)
+        self.pane_overlay.set_child(placeholder)
+        split.append(self.pane_overlay)
         self.win.set_content(split)
         keys = Gtk.EventControllerKey()
         keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -755,8 +760,11 @@ class Hogwarts(Adw.Application):
     def _apply_collapsed(self):
         width = SIDEBAR_COLLAPSED if self.collapsed else SIDEBAR_EXPANDED
         self.sidebar.set_size_request(width, -1)
-        self.sidebar_scroller.set_min_content_width(width)
+        # Clear min first: expanding 60 -> 200 otherwise sets
+        # min > current max and Gtk-CRITICALs (seen live 2026-12-28).
+        self.sidebar_scroller.set_min_content_width(-1)
         self.sidebar_scroller.set_max_content_width(width)
+        self.sidebar_scroller.set_min_content_width(width)
         self.sidebar.set_hexpand(False)
         if self.collapsed:
             self.sidebar.add_css_class("collapsed")
@@ -928,6 +936,9 @@ class Hogwarts(Adw.Application):
         active, mapped = self._window_state()
         badge, desktop = self.attention.notify(
             mid, self.current, active, mapped)
+        print(f"hogwarts: attention {mid} badge={badge} "
+              f"desktop={desktop} current={self.current}",
+              file=sys.stderr)
         if badge:
             self._refresh_badge(mid)
         if desktop:
@@ -1008,7 +1019,16 @@ class Hogwarts(Adw.Application):
     def ensure_view(self, mid):
         if mid not in self.views:
             m = next(x for x in self.muses if x["id"] == mid)
-            v = self.make_view(m); self.views[mid] = v; self.stack.add_named(v, mid)
+            v = self.make_view(m); self.views[mid] = v
+            v.set_hexpand(True); v.set_vexpand(True)
+            v.set_halign(Gtk.Align.FILL); v.set_valign(Gtk.Align.FILL)
+            # Born hidden-but-mapped; switch() activates the current
+            # pane. Opacity 0 + no target/focus keeps background panes
+            # rendering and receiving live updates without ever
+            # showing through or eating input.
+            v.set_opacity(0); v.set_can_target(False)
+            v.set_can_focus(False)
+            self.pane_overlay.add_overlay(v)
         return self.views[mid]
 
     def _preload_next(self):
@@ -1024,7 +1044,11 @@ class Hogwarts(Adw.Application):
     def switch(self, mid):
         m = next(x for x in self.muses if x["id"] == mid)
         self.ensure_view(mid)
-        self.stack.set_visible_child_name(mid); self.current = mid
+        self.current = mid
+        for vid, v in self.views.items():
+            active = (vid == mid)
+            v.set_opacity(1 if active else 0)
+            v.set_can_target(active); v.set_can_focus(active)
         if self.attention.count(mid):
             self.attention.clear(mid); self._refresh_badge(mid)
         self.withdraw_notification(f"hogwarts-{mid}")
