@@ -426,7 +426,12 @@ POLL_SNAPSHOT_JS = r"""
       streaming: !!document.querySelector(
         '[data-testid="hatch-composer-stop-button"]'),
       preview: last ? (last.innerText || '').replace(/\s+/g, ' ')
-        .trim().slice(0, 140) : ''});
+        .trim().slice(0, 140) : '',
+      title: document.title || '',
+      body: (document.body ? document.body.innerText : '')
+        .replace(/\s+/g, ' ').trim().slice(0, 160),
+      thread: (document.querySelector('a[href*="/thread/"]') || {})
+        .href || ''});
   } catch (e) { return ''; }
 })()
 """
@@ -597,6 +602,19 @@ DOM_OBSERVER_JS = r"""
     if (document.readyState === 'loading')
       document.addEventListener('DOMContentLoaded', start);
     else start();
+  } catch (e) {}
+})();
+"""
+
+FOCUS_SPOOF_JS = r"""
+(function () {
+  try {
+    Object.defineProperty(document, 'hasFocus',
+      {value: function () { return true; }});
+    Object.defineProperty(document, 'visibilityState',
+      {get: function () { return 'visible'; }});
+    Object.defineProperty(document, 'hidden',
+      {get: function () { return false; }});
   } catch (e) {}
 })();
 """
@@ -941,6 +959,16 @@ class Hogwarts(Adw.Application):
                                     "true" if allow_any else "false"),
             WebKit.UserContentInjectedFrames.TOP_FRAME,
             WebKit.UserScriptInjectionTime.END, None, None))
+        # Focus spoof, document-start: muse.ai's live connection and
+        # transcript rendering stay asleep in a pane that has never
+        # had focus (cold-start live test 2026-12-28; even a root
+        # re-load settles empty). All panes are mapped and meant to
+        # be live, so tell each page it is focused/visible. The poll
+        # safeguard remains as the safety net either way.
+        ucm.add_script(WebKit.UserScript.new(
+            FOCUS_SPOOF_JS,
+            WebKit.UserContentInjectedFrames.TOP_FRAME,
+            WebKit.UserScriptInjectionTime.START, None, None))
         view.load_uri(m["start_url"])
         return view
 
@@ -1196,15 +1224,21 @@ class Hogwarts(Adw.Application):
             except Exception:
                 return self._poll_finish(mid, "skipped reload-failed")
             settle(before, poll_normalize_url(before_url), None, 0,
-                   recovered=root, empty_streak=0, start_url=start_url)
+                   recovered=root, empty_streak=0, start_url=start_url,
+                   last_snap={})
 
         def settle(before, before_url, last_ids, attempts, recovered,
-                   empty_streak, start_url):
+                   empty_streak, start_url, last_snap):
             if stale():
                 return self._poll_finish(mid, "skipped switched-to")
             if attempts > int(_poll_env_seconds(
                     "HOGWARTS_POLL_SETTLE_ATTEMPTS", 25)):
                 # ~25s; back off to next interval, never loop hot.
+                print(f"hogwarts: poll {mid} settle diag "
+                      f"title={last_snap.get('title')!r} "
+                      f"thread={last_snap.get('thread')!r} "
+                      f"body={last_snap.get('body')!r}",
+                      file=sys.stderr)
                 return self._poll_finish(mid, "skipped settle-timeout")
 
             def after_snap(snap):
@@ -1224,7 +1258,8 @@ class Hogwarts(Adw.Application):
                                 mid, "skipped reload-failed")
                         GLib.timeout_add(1000, lambda: (
                             settle(before, before_url, None, 0,
-                                   True, 0, start_url), False)[1])
+                                   True, 0, start_url, snap or {}),
+                            False)[1])
                         return
                     empty_streak_next = empty_streak + 1
                 else:
@@ -1232,7 +1267,8 @@ class Hogwarts(Adw.Application):
                 if view.is_loading() or not ids or ids != last_ids:
                     GLib.timeout_add(1000, lambda: (
                         settle(before, before_url, ids, attempts + 1,
-                               recovered, empty_streak_next, start_url),
+                               recovered, empty_streak_next, start_url,
+                               snap or {}),
                         False)[1])
                     return
                 compare(before, before_url, snap, recovered)
