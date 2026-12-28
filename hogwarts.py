@@ -18,6 +18,10 @@ background panes are periodically reloaded invisibly and the
 assistant ids before/after compared; only genuinely new ids badge.
 """
 import json, os, sys, time
+# WebKitGTK DMABUF renderer ghosting on Intel/Wayland (Balraj's
+# recording 2026-12-28: pane duplicated offset, jerking front/back
+# on hover redraws). Known workaround; slight compositing cost.
+os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
 from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
@@ -640,6 +644,71 @@ FOCUS_SPOOF_JS = r"""
 })();
 """
 
+
+class PaneStack(Gtk.Widget):
+    """All Muse panes mapped full-size, stacked opaque.
+
+    Gtk.Stack unmaps hidden children (muse.ai then never renders
+    background panes — badges died). Gtk.Overlay + opacity-0
+    background panes kept them mapped but ghosted: hover redraws
+    showed the pane duplicated offset, jerking front/back
+    (Balraj's recording 2026-12-28) — transparency compositing /
+    damage tracking with WebKitGTK surfaces at fractional scale.
+    Gtk.Overlay also has no reorder API, so this container draws
+    background panes first and the current pane last, all opacity
+    1: the current pane is opaque, nothing shows through, and
+    background panes stay mapped/rendering underneath.
+    Allocation is always the full container for every pane, so
+    geometry never oscillates on hover/badge/tooltip.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self._panes = []
+        self._top = None
+        self.set_hexpand(True); self.set_vexpand(True)
+
+    def add_pane(self, view):
+        view.set_parent(self)
+        self._panes.append(view)
+        self.queue_resize()
+
+    def remove_pane(self, view):
+        if view in self._panes:
+            self._panes.remove(view)
+        if self._top is view:
+            self._top = None
+        if view.get_parent() is self:
+            view.unparent()
+        self.queue_resize()
+
+    def raise_pane(self, view):
+        self._top = view
+        self.queue_draw()
+
+    def draw_order(self):
+        return [v for v in self._panes if v is not self._top] + \
+            ([self._top] if self._top in self._panes else [])
+
+    def do_measure(self, orientation, for_size):
+        # Like the old overlay's placeholder main child: no natural
+        # size of our own; hexpand/vexpand take the split remainder.
+        return (0, 0, -1, -1)
+
+    def do_size_allocate(self, width, height, baseline):
+        for view in self._panes:
+            view.allocate(width, height, baseline, None)
+
+    def do_snapshot(self, snapshot):
+        for view in self.draw_order():
+            self.snapshot_child(view, snapshot)
+
+    def do_dispose(self):
+        for view in list(self._panes):
+            self.remove_pane(view)
+        Gtk.Widget.do_dispose(self)
+
+
 class Hogwarts(Adw.Application):
     def __init__(self):
         # Unique app: a second launch presents the existing window
@@ -855,18 +924,13 @@ class Hogwarts(Adw.Application):
         self.sidebar_scroller.set_hexpand(False)
         self.sidebar_scroller.set_child(self.sidebar)
         split.append(self.sidebar_scroller)
-        # All panes stay MAPPED in an overlay, only the current one
-        # opaque/interactive. Gtk.Stack unmaps non-visible children,
+        # All panes stay MAPPED, stacked opaque, current on top
+        # (see PaneStack). Gtk.Stack unmaps non-visible children,
         # and muse.ai then never renders a background pane's
         # transcript or applies live updates to it — the DOM observer
         # saw 0 messages until Balraj switched there, whereupon
         # suppression killed the badge (live-tested 2026-12-28).
-        self.pane_overlay = Gtk.Overlay()
-        self.pane_overlay.set_hexpand(True)
-        self.pane_overlay.set_vexpand(True)
-        placeholder = Gtk.Box()
-        placeholder.set_hexpand(True); placeholder.set_vexpand(True)
-        self.pane_overlay.set_child(placeholder)
+        self.pane_overlay = PaneStack()
         split.append(self.pane_overlay)
         self.win.set_content(split)
         keys = Gtk.EventControllerKey()
@@ -1281,10 +1345,10 @@ class Hogwarts(Adw.Application):
                     replacement.set_vexpand(True)
                     replacement.set_halign(Gtk.Align.FILL)
                     replacement.set_valign(Gtk.Align.FILL)
-                    replacement.set_opacity(0)
                     replacement.set_can_target(False)
                     replacement.set_can_focus(False)
-                    self.pane_overlay.add_overlay(replacement)
+                    # Opaque but drawn under the current pane.
+                    self.pane_overlay.add_pane(replacement)
             if replacement is None:
                 try:
                     view.reload()
@@ -1297,7 +1361,7 @@ class Hogwarts(Adw.Application):
             if replacement is not None:
                 try:
                     if replacement.get_parent() is self.pane_overlay:
-                        self.pane_overlay.remove_overlay(replacement)
+                        self.pane_overlay.remove_pane(replacement)
                     replacement.terminate_web_process()
                 except Exception:
                     pass
@@ -1393,13 +1457,13 @@ class Hogwarts(Adw.Application):
             v = self.make_view(m); self.views[mid] = v
             v.set_hexpand(True); v.set_vexpand(True)
             v.set_halign(Gtk.Align.FILL); v.set_valign(Gtk.Align.FILL)
-            # Born hidden-but-mapped; switch() activates the current
-            # pane. Opacity 0 + no target/focus keeps background panes
+            # Born mapped-but-covered; switch() raises the current
+            # pane. Opaque + no target/focus keeps background panes
             # rendering and receiving live updates without ever
             # showing through or eating input.
-            v.set_opacity(0); v.set_can_target(False)
+            v.set_can_target(False)
             v.set_can_focus(False)
-            self.pane_overlay.add_overlay(v)
+            self.pane_overlay.add_pane(v)
             # First poll after preload settles, staggered per roster
             # position so background reloads never bunch.
             index = [m["id"] for m in self.muses].index(mid)
@@ -1444,8 +1508,8 @@ class Hogwarts(Adw.Application):
                         seen_mid, snap.get("url"), snap["ids"]))
         for vid, v in self.views.items():
             active = (vid == mid)
-            v.set_opacity(1 if active else 0)
             v.set_can_target(active); v.set_can_focus(active)
+        self.pane_overlay.raise_pane(self.views[mid])
         if self.attention.count(mid):
             self.attention.clear(mid); self._refresh_badge(mid)
         self.withdraw_notification(f"hogwarts-{mid}")
