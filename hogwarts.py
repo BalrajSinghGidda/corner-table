@@ -30,6 +30,27 @@ STATE = os.path.join(DATA, "state.json")
 CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "hogwarts")
 ROSTER_FILE = os.path.join(CONFIG_DIR, "muses.json")
 COLORS_JSON = os.path.join(HOME, ".cache", "ryoku", "colors.json")
+
+DOWNLOAD_DIR = os.path.join(HOME, "Downloads", "muse-hogwarts")
+
+def download_destination(suggested, base=None):
+    """Final path for a download: ~/Downloads/muse-hogwarts/<name>,
+    dir created on demand, suggested name sanitised to a bare
+    filename (no traversal), collisions get " (1)", " (2)", ...
+    before the extension instead of overwriting."""
+    base = base or DOWNLOAD_DIR
+    name = os.path.basename((suggested or "").replace("\\", "/")).strip()
+    name = name.replace("\x00", "")
+    if name in ("", ".", ".."):
+        name = "download"
+    os.makedirs(base, exist_ok=True)
+    stem, ext = os.path.splitext(name)
+    path = os.path.join(base, name)
+    n = 1
+    while os.path.exists(path):
+        path = os.path.join(base, f"{stem} ({n}){ext}")
+        n += 1
+    return path
 SIDEBAR_EXPANDED = 200
 SIDEBAR_COLLAPSED = 60
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -1019,10 +1040,33 @@ class Hogwarts(Adw.Application):
         return False
 
     def on_download(self, session, download):
+        state = {}
         def dest(dl, suggested):
-            path = os.path.join(HOME, "Downloads", suggested or "download")
+            try:
+                path = download_destination(suggested)
+            except OSError as e:
+                print(f"hogwarts: download dest failed: {e}",
+                      file=sys.stderr)
+                path = os.path.join(HOME, "Downloads",
+                                    os.path.basename(suggested or "download"))
+            state["path"] = path
             dl.set_destination(path)
+        def finished(dl):
+            path = state.get("path", "?")
+            print(f"hogwarts: download saved {path}", file=sys.stderr)
+            self._download_seq = getattr(self, "_download_seq", 0) + 1
+            notif = Gio.Notification.new("Download saved")
+            notif.set_body(
+                f"Saved to muse-hogwarts/{os.path.basename(path)}")
+            notif.set_icon(Gio.ThemedIcon.new(APP_ID))
+            self.send_notification(
+                f"hogwarts-download-{self._download_seq}", notif)
+        def failed(dl, error):
+            print(f"hogwarts: download failed {state.get('path', '?')}: "
+                  f"{error.message}", file=sys.stderr)
         download.connect("decide-destination", dest)
+        download.connect("finished", finished)
+        download.connect("failed", failed)
 
     def _window_state(self):
         if not hasattr(self, "win"):
