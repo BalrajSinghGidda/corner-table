@@ -1169,8 +1169,8 @@ class Hogwarts(Adw.Application):
                 snap["ids"] = [i for i in snap["ids"]
                                if isinstance(i, str) and i]
                 callback(snap)
-            except Exception:
-                callback(None)
+            except Exception as e:
+                callback({"ids": [], "error": repr(e)})
         try:
             view.evaluate_javascript(POLL_SNAPSHOT_JS, -1, None, None,
                                      None, done)
@@ -1251,8 +1251,12 @@ class Hogwarts(Adw.Application):
 
         def discard(replacement):
             if replacement is not None:
-                self.pane_overlay.remove_overlay(replacement)
-                replacement.destroy()
+                try:
+                    if replacement.get_parent() is self.pane_overlay:
+                        self.pane_overlay.remove_overlay(replacement)
+                    replacement.terminate_web_process()
+                except Exception:
+                    pass
 
         def settle(before, before_url, last_ids, attempts,
                    replacement, last_snap):
@@ -1266,7 +1270,8 @@ class Hogwarts(Adw.Application):
                 print(f"hogwarts: poll {mid} settle diag "
                       f"title={last_snap.get('title')!r} "
                       f"thread={last_snap.get('thread')!r} "
-                      f"body={last_snap.get('body')!r}",
+                      f"body={last_snap.get('body')!r} "
+                      f"error={last_snap.get('error')!r}",
                       file=sys.stderr)
                 discard(replacement)
                 return self._poll_finish(mid, "skipped settle-timeout")
@@ -1291,8 +1296,7 @@ class Hogwarts(Adw.Application):
             if replacement is not None:
                 # Replacement proved itself: swap it in as the pane.
                 self.views[mid] = replacement
-                self.pane_overlay.remove_overlay(view)
-                view.destroy()
+                discard(view)
             if replacement is None and before_url and after_url \
                     and after_url != before_url:
                 self._poll_note_ids(mid, after_url, after)
