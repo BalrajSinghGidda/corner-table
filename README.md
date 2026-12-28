@@ -1,6 +1,6 @@
 # Hogwarts 🪄 — one app for all of Balraj's Muses
 
-Phase 2 (2026-12-27). One GTK4/libadwaita window, sidebar of Muses,
+Personal app, preserved on GitHub (no AUR). One GTK4/libadwaita window, sidebar of Muses,
 each a WebKitGTK 6.0 webview with its own NetworkSession
 (cookies/storage in `~/.local/share/hogwarts/<id>/`, cache in
 `~/.cache/hogwarts/<id>/`), so each stays signed into its own
@@ -13,11 +13,13 @@ switching is instant, and stay alive after.
   Geologica. System/matugen is the default; the ♥ button toggles
   RyoPulse's pink theme manually (persisted, never default).
 - **Sidebar:** fixed width — 200px expanded, 60px collapsed rail —
-  never proportional; the pane overlay is the only expanding child.
-  All panes stay mapped in that overlay (background panes opacity 0,
-  no input/focus): Gtk.Stack unmapped them, and muse.ai then never
+  never proportional; the pane stack is the only expanding child.
+  All panes stay mapped in that stack, fully opaque with the current
+  pane drawn on top covering the rest (background panes get no
+  input/focus): Gtk.Stack unmapped them, and muse.ai then never
   rendered or live-updated a background transcript, so badges could
-  never fire (live-tested 2026-12-28, fixed same day).
+  never fire (live-tested 2026-12-28); an earlier opacity-0 overlay
+  fixed that but ghosted on hover, hence opaque stacking (same day).
   Collapse with the ⇤ button or Ctrl+B; Muses stay one click away on
   the rail. Collapsed state persists.
 - **Roster:** `~/.config/hogwarts/muses.json` (seeded with Dumbledore,
@@ -25,10 +27,10 @@ switching is instant, and stay alive after.
   `emoji`, `avatar` (optional image path; emoji/initial fallback),
   `accent` (primary/secondary/tertiary),
   `start_url`. Recruiting Harry = one entry + one sign-in.
-- **State:** last Muse, window size and maximized state remembered in
+- **State:** last Muse, window size, maximized, collapsed and theme remembered in
   `~/.local/share/hogwarts/state.json`.
 - **Keys:** Ctrl+1–9 switch (dynamic from roster), Ctrl+Tab /
-  Ctrl+Shift+Tab cycle.
+  Ctrl+Shift+Tab cycle, Ctrl+B collapse sidebar.
 - **Mod+S** toggles the whole app via `hogwarts-toggle` and its own
   named Umbriel scratchpad (`hogwarts`): focused hides, hidden shows,
   unfocused summons, absent launches. The individual Muse webapps,
@@ -54,18 +56,34 @@ switching is instant, and stay alive after.
   debounced, scroll-up history ignored, everything try/caught so a
   muse.ai markup change fails silently (one stderr warning if no
   message items match). No title-based badging: muse.ai exposes no
-  unread count in title/favicon.
+  unread count in title/favicon. A background pane's live connection
+  also stays asleep until first visited (cold-start live test failed
+  2026-12-28), so a poll safeguard refreshes each background pane
+  ~every 90s (fresh view on the same session; reloading the root URL
+  in place settles blank) and badges on genuinely new assistant
+  message ids — detection is instant when the connection is awake,
+  up to ~90s when asleep. Side-chat arrivals while the main chat is
+  open in a pane don't badge.
+- **Downloads/uploads:** downloads save to `~/Downloads/muse-hogwarts/`
+  (created on demand, collision-safe ` (1)` names, "Download saved"
+  notification; no save dialog). Uploads use the standard file
+  chooser. Both live-tested 2026-12-28.
 
-## Run
+## Run / build
 - `hogwarts` (launcher in ~/.local/bin), the "Hogwarts" desktop entry,
   or Mod+S.
+- Arch package: `makepkg` in this repo builds
+  `hogwarts-0.1.0-1-any.pkg.tar.zst` (depends: python, python-gobject,
+  gtk4, libadwaita, webkitgtk-6.0); install with
+  `sudo pacman -U hogwarts-0.1.0-1-any.pkg.tar.zst` if wanted.
+  Not on AUR — personal app, GitHub is preservation only.
 
 ## Notes
 - Only explicit link clicks to outside sites open the system browser;
   tracking/pixel navigations are dropped (Phase 0 bug, fixed).
 - Cookies persist per Muse in `cookies.sqlite` (Phase 0 bug, fixed);
   do not delete the data dirs or everyone signs in again.
-- Permissions (mic/camera/notifications) auto-allowed in prototype.
+- Permissions (mic/camera/notifications) auto-allowed.
 - User-agent is set to a current Chrome UA (noted deliberately).
 
 ## License
