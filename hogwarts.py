@@ -11,7 +11,11 @@ badge on the sidebar card, cleared on switch. Phase 2b: DOM
 observation — muse.ai does not fire web notifications for proactive
 messages (live-tested 2026-12-27, conclusively inert), so an injected
 observer watches each pane's transcript for new assistant messages
-and feeds the same badge/notification logic.
+and feeds the same badge/notification logic. Phase 2c: poll/reload
+safeguard — a background pane's live connection stays asleep until
+the pane is focused once (live-tested 2026-12-28, cold start), so
+background panes are periodically reloaded invisibly and the
+assistant ids before/after compared; only genuinely new ids badge.
 """
 import json, os, sys, time
 import gi
@@ -350,6 +354,74 @@ class AttentionState:
     def count(self, mid):
         return self.counts.get(mid, 0)
 
+# --- Poll/reload safeguard (Phase 2c, pure compare logic) ---------------
+#
+# Live-tested 2026-12-28: with all panes mapped (62aeaa4) background
+# transcripts render and arm at preload, but muse.ai's live connection
+# in a never-focused pane does not deliver new messages until Balraj
+# visits that pane once; a cold-start retest without visiting badged
+# neither. The observer therefore cannot be the only trigger. Safety
+# net: every POLL_INTERVAL_SECONDS, each BACKGROUND pane is snapshot
+# (assistant ids in DOM), reloaded invisibly (opacity 0), snapshot
+# again after settle, and ids present after but not before — in the
+# same chat/URL — are genuinely new messages that arrived while the
+# connection slept. 90s bounds asleep-detection latency to ~90s+reload
+# while costing one page load per background pane per cycle (staggered
+# so reloads never bunch); when the connection is alive the observer
+# still fires instantly and burst dedupe merges the two paths. The
+# reload also revives a pane muse.ai unloaded after long idle: the
+# compare baseline is the last known id set, never an empty DOM, so
+# revived history cannot alert.
+POLL_INTERVAL_SECONDS = 90.0
+POLL_FIRST_DELAY_SECONDS = 40.0   # + per-pane stagger, after preload
+POLL_STAGGER_SECONDS = 30.0
+POLL_ID_CAP = 300                 # last-known ids kept per pane
+
+def _poll_env_seconds(name, default):
+    try:
+        return max(0.2, float(os.environ[name]))
+    except (KeyError, ValueError):
+        return default
+
+def poll_new_ids(before, after):
+    """Assistant ids in `after` not in `before`, DOM order kept."""
+    seen = set(before)
+    return [i for i in after if i not in seen]
+
+def poll_is_discontinuity(before, after):
+    """Bulk transcript swap (chat switch / history reload), not new
+    messages: many fresh ids AND most of the old transcript gone.
+    A burst arriving while asleep keeps the old ids present, so it
+    does not trip this."""
+    fresh = poll_new_ids(before, after)
+    if len(fresh) < 3 or len(before) <= 4:
+        return False
+    present = set(after)
+    gone = sum(1 for i in before if i not in present)
+    return gone > len(before) / 2
+
+def poll_normalize_url(url):
+    return (url or "").split("#", 1)[0].rstrip("/")
+
+# Snapshot of one pane's transcript identity, evaluated natively.
+# Returns a JSON string; anything else is treated as a failed cycle.
+POLL_SNAPSHOT_JS = r"""
+(function () {
+  try {
+    var els = Array.prototype.slice.call(document.querySelectorAll(
+      '[data-message-item][data-message-id][data-message-role="assistant"]'));
+    var last = els.length ? els[els.length - 1] : null;
+    return JSON.stringify({
+      url: location.href,
+      ids: els.map(function (e) { return e.getAttribute('data-message-id'); }),
+      streaming: !!document.querySelector(
+        '[data-testid="hatch-composer-stop-button"]'),
+      preview: last ? (last.innerText || '').replace(/\s+/g, ' ')
+        .trim().slice(0, 140) : ''});
+  } catch (e) { return ''; }
+})()
+"""
+
 # Injected into every pane as a WebKit UserScript (top frame, document
 # end; survives SPA navigation, re-injected on full reloads — chosen
 # over evaluate_javascript-on-load-finished, which would need manual
@@ -411,7 +483,9 @@ DOM_OBSERVER_JS = r"""
           if ((stable >= needStable && ready) || waited >= cap) {
             armed = true;
             var it = items();
-            post({type: 'dom-ready', reason: reason,
+            post({type: 'dom-ready', reason: reason, url: location.href,
+                  ids: it.filter(function (e) { return role(e) === 'assistant'; })
+                    .map(function (e) { return e.getAttribute('data-message-id'); }),
                   assistant: it.filter(function (e) { return role(e) === 'assistant'; }).length,
                   user: it.filter(function (e) { return role(e) === 'user'; }).length,
                   rows: document.querySelectorAll('[data-testid="hatch-thread-row"]').length,
@@ -434,7 +508,8 @@ DOM_OBSERVER_JS = r"""
         var t0 = (el.innerText || '').replace(/\s+/g, ' ').trim();
         if (t0 && !document.querySelector(
               '[data-testid="hatch-composer-stop-button"]')) {
-          post({type: 'assistant-message', preview: t0.slice(0, 140)});
+          post({type: 'assistant-message', preview: t0.slice(0, 140),
+                id: el.getAttribute('data-message-id'), url: location.href});
           return;
         }
       } catch (e) {}
@@ -450,8 +525,10 @@ DOM_OBSERVER_JS = r"""
           lastText = t; waited += 400;
           if (stable >= 3 || waited >= 30000) {
             var preview = t.replace(/\s+/g, ' ').trim().slice(0, 140);
+            var pid = pending ? pending.getAttribute('data-message-id') : null;
             pending = null;
-            post({type: 'assistant-message', preview: preview});
+            post({type: 'assistant-message', preview: preview,
+                  id: pid, url: location.href});
             return;
           }
           pendingTimer = setTimeout(check, 400);
@@ -522,6 +599,10 @@ class Hogwarts(Adw.Application):
         super().__init__(application_id=APP_ID)
         self.views = {}; self.current = None; self._preload_queue = []
         self.attention = AttentionState(); self.badges = {}
+        # Poll/reload safeguard state per Muse: last known assistant
+        # ids + chat URL (in memory only), cycle generation (bumped
+        # when Balraj switches to the pane, cancelling its cycle).
+        self._poll = {}
         self._base_tooltips = {}
         self.muses = load_roster()
         self.state = self._load_state()
@@ -973,10 +1054,16 @@ class Hogwarts(Adw.Application):
             return
         kind = payload.get("type")
         if kind == "assistant-message":
+            # Keep the poll baseline current so a later reload-compare
+            # never re-alerts a message the observer already reported.
+            self._poll_note_ids(mid, payload.get("url"),
+                                [payload.get("id")], append=True)
             preview = payload.get("preview")
             self.on_attention_event(
                 mid, "", preview.strip() if isinstance(preview, str) else "")
         elif kind == "dom-ready":
+            self._poll_note_ids(mid, payload.get("url"),
+                                payload.get("ids"))
             # One diagnostic line per baseline so a stale-selector
             # failure is visible in the log instead of silent forever.
             print(f"hogwarts: DOM observer armed for {mid} "
@@ -991,6 +1078,151 @@ class Hogwarts(Adw.Application):
                       f"{mid} — muse.ai markup may have changed; "
                       f"badges will not fire for this pane",
                       file=sys.stderr)
+
+    # --- Poll/reload safeguard (Phase 2c) ---------------------------
+    # Observer stays primary; this catches messages that arrived
+    # while a background pane's live connection was asleep (never
+    # focused, or unloaded after idle). See POLL_* constants above.
+
+    def _poll_state(self, mid):
+        return self._poll.setdefault(
+            mid, {"ids": [], "url": "", "inflight": False, "gen": 0})
+
+    def _poll_note_ids(self, mid, url, ids, append=False):
+        """Record last-known assistant ids for a pane. Only ever
+        called with a successful snapshot; an empty DOM never wipes
+        the baseline (that would alert on all revived history)."""
+        if not isinstance(ids, list):
+            return
+        clean = [i for i in ids if isinstance(i, str) and i]
+        if not clean:
+            return
+        st = self._poll_state(mid)
+        if append and poll_normalize_url(url) == st["url"]:
+            clean = st["ids"] + [i for i in clean if i not in st["ids"]]
+        st["ids"] = clean[-POLL_ID_CAP:]
+        if isinstance(url, str) and url:
+            st["url"] = poll_normalize_url(url)
+
+    def _poll_schedule(self, mid, delay_seconds):
+        GLib.timeout_add(int(delay_seconds * 1000),
+                         lambda: (self._poll_cycle(mid), False)[1])
+
+    def _poll_finish(self, mid, outcome):
+        st = self._poll_state(mid)
+        st["inflight"] = False
+        print(f"hogwarts: poll {mid} {outcome}", file=sys.stderr)
+        self._poll_schedule(mid, _poll_env_seconds(
+            "HOGWARTS_POLL_INTERVAL_SECONDS", POLL_INTERVAL_SECONDS))
+
+    def _poll_snapshot(self, view, callback):
+        """Async transcript snapshot; callback(dict) or callback(None)
+        on any failure. Never raises."""
+        def done(v, result):
+            try:
+                snap = json.loads(
+                    v.evaluate_javascript_finish(result).to_string())
+                if not isinstance(snap, dict) \
+                        or not isinstance(snap.get("ids"), list):
+                    raise ValueError("bad snapshot")
+                snap["ids"] = [i for i in snap["ids"]
+                               if isinstance(i, str) and i]
+                callback(snap)
+            except Exception:
+                callback(None)
+        try:
+            view.evaluate_javascript(POLL_SNAPSHOT_JS, -1, None, None,
+                                     None, done)
+        except Exception:
+            callback(None)
+
+    def _poll_cycle(self, mid):
+        st = self._poll_state(mid)
+        view = self.views.get(mid)
+        if view is None:
+            return self._poll_finish(mid, "skipped not-loaded")
+        if mid == self.current:
+            return self._poll_finish(mid, "skipped current")
+        if st["inflight"]:
+            return self._poll_finish(mid, "skipped inflight")
+        uri = view.get_uri() or ""
+        allow_any = os.environ.get(
+            "HOGWARTS_DOM_OBSERVER_ANY_HOST") == "1"
+        if not uri.startswith("http") and not allow_any:
+            return self._poll_finish(mid, "skipped no-uri")
+        st["inflight"] = True
+        gen = st["gen"]
+
+        def stale():
+            return gen != st["gen"] or mid == self.current
+
+        def before_snap(snap):
+            if stale():
+                return self._poll_finish(mid, "skipped switched-to")
+            if snap is None:
+                return self._poll_finish(mid, "skipped snapshot-failed")
+            if snap.get("streaming"):
+                # Connection is clearly alive; the observer owns
+                # this reply. Reloading mid-stream helps nobody.
+                return self._poll_finish(mid, "skipped streaming")
+            if snap["ids"]:
+                before, before_url = snap["ids"], snap.get("url", "")
+                self._poll_note_ids(mid, before_url, before)
+            elif st["ids"]:
+                # DOM empty (pane unloaded while idle): compare
+                # against last known ids, never against empty.
+                before, before_url = list(st["ids"]), st["url"]
+            else:
+                return self._poll_finish(mid, "skipped empty-no-baseline")
+            try:
+                view.reload()
+            except Exception:
+                return self._poll_finish(mid, "skipped reload-failed")
+            settle(before, poll_normalize_url(before_url), None, 0)
+
+        def settle(before, before_url, last_ids, attempts):
+            if stale():
+                return self._poll_finish(mid, "skipped switched-to")
+            if attempts > int(_poll_env_seconds(
+                    "HOGWARTS_POLL_SETTLE_ATTEMPTS", 25)):
+                # ~25s; back off to next interval, never loop hot.
+                return self._poll_finish(mid, "skipped settle-timeout")
+
+            def after_snap(snap):
+                if stale():
+                    return self._poll_finish(mid, "skipped switched-to")
+                ids = snap["ids"] if snap else []
+                if view.is_loading() or not ids or ids != last_ids:
+                    GLib.timeout_add(1000, lambda: (
+                        settle(before, before_url, ids, attempts + 1),
+                        False)[1])
+                    return
+                compare(before, before_url, snap)
+            self._poll_snapshot(view, after_snap)
+
+        def compare(before, before_url, snap):
+            after = snap["ids"]
+            after_url = poll_normalize_url(snap.get("url", ""))
+            if before_url and after_url and after_url != before_url:
+                self._poll_note_ids(mid, after_url, after)
+                return self._poll_finish(mid, "rebaselined url-change")
+            if poll_is_discontinuity(before, after):
+                self._poll_note_ids(mid, after_url, after)
+                return self._poll_finish(mid, "rebaselined discontinuity")
+            new = poll_new_ids(before, after)
+            self._poll_note_ids(mid, after_url, after)
+            if not new:
+                return self._poll_finish(mid, "unchanged")
+            # Fire before finishing so the attention line precedes
+            # the poll line; burst dedupe merges any observer report
+            # for the same arrival.
+            preview = snap.get("preview")
+            self.on_attention_event(
+                mid, "", preview.strip()
+                if isinstance(preview, str) else "")
+            self._poll_finish(mid, f"new={len(new)}")
+
+        self._poll_snapshot(view, before_snap)
 
     def _on_open_muse(self, _action, param):
         mid = param.get_string() if param else ""
@@ -1029,6 +1261,15 @@ class Hogwarts(Adw.Application):
             v.set_opacity(0); v.set_can_target(False)
             v.set_can_focus(False)
             self.pane_overlay.add_overlay(v)
+            # First poll after preload settles, staggered per roster
+            # position so background reloads never bunch.
+            index = [m["id"] for m in self.muses].index(mid)
+            self._poll_schedule(mid, _poll_env_seconds(
+                "HOGWARTS_POLL_FIRST_DELAY_SECONDS",
+                POLL_FIRST_DELAY_SECONDS)
+                + index * _poll_env_seconds(
+                    "HOGWARTS_POLL_STAGGER_SECONDS",
+                    POLL_STAGGER_SECONDS))
         return self.views[mid]
 
     def _preload_next(self):
@@ -1044,7 +1285,24 @@ class Hogwarts(Adw.Application):
     def switch(self, mid):
         m = next(x for x in self.muses if x["id"] == mid)
         self.ensure_view(mid)
+        # Cancel any in-flight poll cycle for this pane: he is
+        # looking at it now, so its pending alert must not fire.
+        # The reload itself is harmless; content settles in place.
+        self._poll_state(mid)["gen"] += 1
+        previous = self.current
         self.current = mid
+        # He is looking at this pane: whatever is in its transcript
+        # is seen, so seed the poll baseline from it (a cancelled
+        # cycle must not recount messages he already read). Same for
+        # the pane he is leaving, whose reload may only have settled
+        # while he was on it.
+        for seen_mid in {mid, previous} - {None}:
+            if seen_mid in self.views:
+                self._poll_snapshot(
+                    self.views[seen_mid],
+                    lambda snap, seen_mid=seen_mid: snap
+                    and self._poll_note_ids(
+                        seen_mid, snap.get("url"), snap["ids"]))
         for vid, v in self.views.items():
             active = (vid == mid)
             v.set_opacity(1 if active else 0)
