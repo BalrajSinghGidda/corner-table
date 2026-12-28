@@ -403,6 +403,15 @@ def poll_is_discontinuity(before, after):
 def poll_normalize_url(url):
     return (url or "").split("#", 1)[0].rstrip("/")
 
+def poll_url_is_root(url):
+    """muse.ai root: the open chat lives in SPA state, not the URL.
+    Live-tested 2026-12-28: reloading such a pane in the background
+    loses the transcript entirely (re-arms at 0), while a fresh load
+    of the root — what preload does — renders the main chat. So root
+    panes refresh by re-loading the root, never by reload."""
+    rest = poll_normalize_url(url).split("://", 1)[-1]
+    return "/" not in rest
+
 # Snapshot of one pane's transcript identity, evaluated natively.
 # Returns a JSON string; anything else is treated as a failed cycle.
 POLL_SNAPSHOT_JS = r"""
@@ -1071,7 +1080,8 @@ class Hogwarts(Adw.Application):
                   f"{payload.get('assistant')} assistant / "
                   f"{payload.get('user')} user messages, "
                   f"{payload.get('rows')} thread rows, "
-                  f"log={'yes' if payload.get('log') else 'no'}",
+                  f"log={'yes' if payload.get('log') else 'no'} "
+                  f"url={payload.get('url')}",
                   file=sys.stderr)
             if not payload.get("assistant") and not payload.get("user"):
                 print(f"hogwarts: WARNING no message items matched for "
@@ -1174,13 +1184,22 @@ class Hogwarts(Adw.Application):
                 before, before_url = list(st["ids"]), st["url"]
             else:
                 return self._poll_finish(mid, "skipped empty-no-baseline")
+            start_url = next(
+                (m["start_url"] for m in self.muses
+                 if m["id"] == mid), "")
+            root = poll_url_is_root(before_url)
             try:
-                view.reload()
+                if root and start_url:
+                    view.load_uri(start_url)
+                else:
+                    view.reload()
             except Exception:
                 return self._poll_finish(mid, "skipped reload-failed")
-            settle(before, poll_normalize_url(before_url), None, 0)
+            settle(before, poll_normalize_url(before_url), None, 0,
+                   recovered=root, empty_streak=0, start_url=start_url)
 
-        def settle(before, before_url, last_ids, attempts):
+        def settle(before, before_url, last_ids, attempts, recovered,
+                   empty_streak, start_url):
             if stale():
                 return self._poll_finish(mid, "skipped switched-to")
             if attempts > int(_poll_env_seconds(
@@ -1192,18 +1211,38 @@ class Hogwarts(Adw.Application):
                 if stale():
                     return self._poll_finish(mid, "skipped switched-to")
                 ids = snap["ids"] if snap else []
+                if not ids and not view.is_loading():
+                    # Reload lost the transcript (chat was SPA state).
+                    # Recover once via a fresh root load — the preload
+                    # path, which does render the main chat — and
+                    # compare against the same baseline by id overlap.
+                    if empty_streak >= 6 and not recovered and start_url:
+                        try:
+                            view.load_uri(start_url)
+                        except Exception:
+                            return self._poll_finish(
+                                mid, "skipped reload-failed")
+                        GLib.timeout_add(1000, lambda: (
+                            settle(before, before_url, None, 0,
+                                   True, 0, start_url), False)[1])
+                        return
+                    empty_streak_next = empty_streak + 1
+                else:
+                    empty_streak_next = 0
                 if view.is_loading() or not ids or ids != last_ids:
                     GLib.timeout_add(1000, lambda: (
-                        settle(before, before_url, ids, attempts + 1),
+                        settle(before, before_url, ids, attempts + 1,
+                               recovered, empty_streak_next, start_url),
                         False)[1])
                     return
-                compare(before, before_url, snap)
+                compare(before, before_url, snap, recovered)
             self._poll_snapshot(view, after_snap)
 
-        def compare(before, before_url, snap):
+        def compare(before, before_url, snap, recovered=False):
             after = snap["ids"]
             after_url = poll_normalize_url(snap.get("url", ""))
-            if before_url and after_url and after_url != before_url:
+            if not recovered and before_url and after_url \
+                    and after_url != before_url:
                 self._poll_note_ids(mid, after_url, after)
                 return self._poll_finish(mid, "rebaselined url-change")
             if poll_is_discontinuity(before, after):
