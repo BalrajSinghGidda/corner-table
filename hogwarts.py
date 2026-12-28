@@ -18,10 +18,13 @@ background panes are periodically reloaded invisibly and the
 assistant ids before/after compared; only genuinely new ids badge.
 """
 import json, os, sys, time
-# WebKitGTK DMABUF renderer ghosting on Intel/Wayland (Balraj's
-# recording 2026-12-28: pane duplicated offset, jerking front/back
-# on hover redraws). Known workaround; slight compositing cost.
-os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+# Ghosting fix 2026-12-28 is opaque PaneStack stacking (no
+# transparency compositing). DMABUF-disable was applied alongside
+# but made the app feel slow (software compositing, 3 mapped
+# panes), so it is opt-in only now: HOGWARTS_DISABLE_DMABUF=1.
+# If ghosting returns, re-enable via that env var.
+if os.environ.get("HOGWARTS_DISABLE_DMABUF") == "1":
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
 from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
