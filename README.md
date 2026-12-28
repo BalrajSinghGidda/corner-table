@@ -31,17 +31,26 @@ switching is instant, and stay alive after.
   their scratchpads and Mod+H override were removed 2026-12-27 at
   Balraj's word (Mod+H restored to the general scratchpad toggle).
 
-- **Notifications + badges (Phase 2):** web notifications from a Muse
-  pane become one coalesced desktop notification per Muse (clicking
-  it presents Hogwarts and switches to that Muse) plus an attention
-  badge (count pill on the avatar, accent border) on their sidebar
-  card — visible in the collapsed rail too, cleared on switch. No
-  popup/badge if you're already looking at that Muse; desktop-only
-  (no badge) if it's the current pane but the window is hidden or
-  unfocused. Notification permission is granted silently for
-  muse.ai panes on load. Caveat: this only fires if muse.ai itself
-  uses the Notification API; it exposes no unread count in its title
-  or favicon, so there is deliberately no title-based badging.
+- **Notifications + badges (Phase 2):** one coalesced desktop
+  notification per Muse (clicking it presents Hogwarts and switches
+  to that Muse) plus an attention badge (count pill on the avatar,
+  accent border) on their sidebar card — visible in the collapsed
+  rail too, cleared on switch. No popup/badge if you're already
+  looking at that Muse; desktop-only (no badge) if it's the current
+  pane but the window is hidden or unfocused. Two triggers feed the
+  same burst-deduped logic: web notifications (permission granted
+  silently for muse.ai panes on load) and — the one that actually
+  fires — **DOM observation** (Phase 2b, 2026-12-28): muse.ai does
+  not fire web notifications for proactive messages (live-tested
+  inert 2026-12-27), so an injected observer watches each pane's
+  transcript (`[data-message-item][data-message-role]`) for new
+  assistant messages appended after the previous tail, reporting once
+  per settled burst. Guards: settle/baseline on load and chat-switch
+  (history never badges), own-message echo ignored, streaming
+  debounced, scroll-up history ignored, everything try/caught so a
+  muse.ai markup change fails silently (one stderr warning if no
+  message items match). No title-based badging: muse.ai exposes no
+  unread count in title/favicon.
 
 ## Run
 - `hogwarts` (launcher in ~/.local/bin), the "Hogwarts" desktop entry,

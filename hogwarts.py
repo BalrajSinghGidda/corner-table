@@ -7,9 +7,13 @@ roster (~/.config/hogwarts/muses.json), collapsible sidebar
 (Ctrl+B), window-state memory, Mod+S toggle (hogwarts-toggle + its
 own Umbriel scratchpad). Phase 2: web notifications forwarded to the
 desktop (coalesced per Muse, click opens that Muse) + attention
-badge on the sidebar card, cleared on switch.
+badge on the sidebar card, cleared on switch. Phase 2b: DOM
+observation — muse.ai does not fire web notifications for proactive
+messages (live-tested 2026-12-27, conclusively inert), so an injected
+observer watches each pane's transcript for new assistant messages
+and feeds the same badge/notification logic.
 """
-import json, os, sys
+import json, os, sys, time
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
 from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
@@ -284,9 +288,17 @@ def decide_navigation(uri, link_clicked, user_gesture):
 # muse.ai has not been shown to expose an unread count in its document
 # title or favicon (observed titles are chat titles like "Chat — <name>"),
 # so there is deliberately NO title-based badging: ordinary title changes
-# must never badge. Badges come only from real web notifications
-# (WebKit show-notification), which depend on muse.ai firing the
-# Notification API — that part cannot be forced from outside.
+# must never badge. Web notifications alone proved inert live
+# (2026-12-27: two proactive Hermoine messages landed, no badge/popup —
+# muse.ai does not fire the Notification API for them in a webview), so
+# the real trigger is DOM observation (DOM_OBSERVER_JS below): muse.ai
+# marks transcript messages as [data-message-item][data-message-id]
+# [data-message-role="assistant"|"user"] inside a [role="log"] chat
+# region, with [data-testid="hatch-composer-stop-button"] present while
+# streaming. The observer watches for new assistant message ids appended
+# after the previous tail and reports once per settled burst. The web
+# notification path stays as a harmless second trigger; AttentionState
+# dedupes bursts so both firing together counts once.
 
 def notification_decision(mid, current, window_active, window_mapped):
     """Return (badge, desktop) for a web notification from Muse `mid`.
@@ -303,25 +315,193 @@ def notification_decision(mid, current, window_active, window_mapped):
         return (True, True)
     return (False, True)
 
+# One alert per burst: a streaming reply can append several assistant
+# message nodes (tool cards, follow-ups) and the web-notification path
+# could in principle fire for the same burst. Events for the same Muse
+# within this window of the last actual alert merge into it.
+BURST_DEDUPE_SECONDS = 15.0
+
 class AttentionState:
     """Per-Muse unseen-notification counts. Roster-agnostic: any id
     from muses.json works, nothing hardcoded."""
 
     def __init__(self):
         self.counts = {}
+        self._last_alert = {}
 
-    def notify(self, mid, current, window_active, window_mapped):
+    def notify(self, mid, current, window_active, window_mapped, now=None):
         badge, desktop = notification_decision(
             mid, current, window_active, window_mapped)
+        if not (badge or desktop):
+            return badge, desktop
+        now = time.monotonic() if now is None else now
+        if now - self._last_alert.get(mid, -BURST_DEDUPE_SECONDS) \
+                < BURST_DEDUPE_SECONDS:
+            return (False, False)  # same burst, already alerted
+        self._last_alert[mid] = now
         if badge:
             self.counts[mid] = self.counts.get(mid, 0) + 1
         return badge, desktop
 
     def clear(self, mid):
         self.counts.pop(mid, None)
+        self._last_alert.pop(mid, None)
 
     def count(self, mid):
         return self.counts.get(mid, 0)
+
+# Injected into every pane as a WebKit UserScript (top frame, document
+# end; survives SPA navigation, re-injected on full reloads — chosen
+# over evaluate_javascript-on-load-finished, which would need manual
+# re-arming and races the SPA). Posts JSON strings to the
+# "hogwartsAttention" script message handler. Everything is wrapped in
+# try/catch: a muse.ai markup change must fail silently (badges stop,
+# pane unaffected), never spam. __ALLOW_ANY_HOST__ is only true under
+# HOGWARTS_DOM_OBSERVER_ANY_HOST=1 for the isolated fake-page tests.
+DOM_OBSERVER_JS = r"""
+(function () {
+  try {
+    if (window.__hogwartsObserver) return;
+    window.__hogwartsObserver = true;
+    var ALLOW_ANY = __ALLOW_ANY_HOST__;
+    if (!ALLOW_ANY && !/(^|\.)muse\.ai$/.test(location.hostname)) return;
+    function post(o) {
+      try {
+        window.webkit.messageHandlers.hogwartsAttention
+          .postMessage(JSON.stringify(o));
+      } catch (e) {}
+    }
+    var seen = new Set(), armed = false, pending = null,
+        pendingTimer = null, lastId = null, lastUrl = location.href,
+        baselineTimer = null;
+    function items() {
+      return Array.prototype.slice.call(
+        document.querySelectorAll('[data-message-item][data-message-id]'));
+    }
+    function role(el) { return el.getAttribute('data-message-role') || ''; }
+    function snapshot() {
+      var it = items();
+      it.forEach(function (el) { seen.add(el.getAttribute('data-message-id')); });
+      lastId = it.length ? it[it.length - 1].getAttribute('data-message-id') : null;
+      return it.length;
+    }
+    // Baseline after a settle period: history rendering on load and
+    // transcript swaps on chat-switch must never badge. Arm only once
+    // the message count is stable across two checks (or ~8s pass).
+    function baseline(reason) {
+      armed = false; pending = null;
+      clearTimeout(pendingTimer); clearTimeout(baselineTimer);
+      var lastCount = snapshot(), stable = 0, waited = 0;
+      // Load gets a longer settle (history fetch); chat-switch
+      // re-baselines arm faster so a message landing right after a
+      // switch is not swallowed by the baseline window.
+      var needStable = (reason === 'load') ? 2 : 1;
+      (function settle() {
+        try {
+          var n = snapshot();
+          stable = (n === lastCount) ? stable + 1 : 0;
+          lastCount = n; waited += 700;
+          if (stable >= needStable || waited >= 8000) {
+            armed = true;
+            var it = items();
+            post({type: 'dom-ready', reason: reason,
+                  assistant: it.filter(function (e) { return role(e) === 'assistant'; }).length,
+                  user: it.filter(function (e) { return role(e) === 'user'; }).length,
+                  rows: document.querySelectorAll('[data-testid="hatch-thread-row"]').length,
+                  log: !!document.querySelector('[role="log"]')});
+            return;
+          }
+          baselineTimer = setTimeout(settle, 700);
+        } catch (e) {}
+      })();
+    }
+    // One report per burst: wait until the new message's text is
+    // stable ~1.2s and streaming has stopped (30s cap), so token
+    // streaming never multi-counts.
+    function scheduleReport(el) {
+      // Already-complete message (the proactive case): report at once.
+      // Hidden panes can have throttled timers, so don't make the
+      // common case wait on setTimeout. Streaming replies (stop
+      // button present, or empty placeholder) take the settle path.
+      try {
+        var t0 = (el.innerText || '').replace(/\s+/g, ' ').trim();
+        if (t0 && !document.querySelector(
+              '[data-testid="hatch-composer-stop-button"]')) {
+          post({type: 'assistant-message', preview: t0.slice(0, 140)});
+          return;
+        }
+      } catch (e) {}
+      pending = el;
+      clearTimeout(pendingTimer);
+      var lastText = null, stable = 0, waited = 0;
+      (function check() {
+        try {
+          var t = pending ? (pending.innerText || '') : '';
+          var streaming = !!document.querySelector(
+            '[data-testid="hatch-composer-stop-button"]');
+          stable = (t === lastText && !streaming) ? stable + 1 : 0;
+          lastText = t; waited += 400;
+          if (stable >= 3 || waited >= 30000) {
+            var preview = t.replace(/\s+/g, ' ').trim().slice(0, 140);
+            pending = null;
+            post({type: 'assistant-message', preview: preview});
+            return;
+          }
+          pendingTimer = setTimeout(check, 400);
+        } catch (e) {}
+      })();
+    }
+    function scan() {
+      try {
+        if (location.href !== lastUrl) {
+          lastUrl = location.href; baseline('url-change'); return;
+        }
+        var it = items();
+        if (!armed) { snapshot(); return; }
+        if (!it.length) return;
+        var fresh = it.filter(function (el) {
+          return !seen.has(el.getAttribute('data-message-id'));
+        });
+        if (!fresh.length) return;
+        // Transcript discontinuity = chat switch (URL often does not
+        // change between chats) or a history reload: re-baseline.
+        var present = new Set(it.map(function (e) {
+          return e.getAttribute('data-message-id');
+        }));
+        var gone = 0;
+        seen.forEach(function (id) { if (!present.has(id)) gone++; });
+        if (fresh.length >= 3 || (seen.size > 4 && gone > seen.size / 2)) {
+          baseline('discontinuity'); return;
+        }
+        var lastEl = lastId ? document.querySelector(
+          '[data-message-id="' + CSS.escape(lastId) + '"]') : null;
+        fresh.forEach(function (el) {
+          seen.add(el.getAttribute('data-message-id'));
+          if (role(el) !== 'assistant') return;  // own-message echo
+          // Only messages appended after the previous tail count;
+          // older history prepended on scroll-up is baselined silently.
+          if (lastEl && el !== lastEl &&
+              !(lastEl.compareDocumentPosition(el) &
+                Node.DOCUMENT_POSITION_FOLLOWING)) return;
+          scheduleReport(el);
+        });
+        lastId = it[it.length - 1].getAttribute('data-message-id');
+      } catch (e) {}
+    }
+    function start() {
+      try {
+        new MutationObserver(scan).observe(document.documentElement,
+          {childList: true, subtree: true});
+        baseline('load');
+        setInterval(scan, 1000);  // belt-and-braces if mutations batch oddly
+      } catch (e) {}
+    }
+    if (document.readyState === 'loading')
+      document.addEventListener('DOMContentLoaded', start);
+    else start();
+  } catch (e) {}
+})();
+"""
 
 class Hogwarts(Adw.Application):
     def __init__(self):
@@ -630,6 +810,22 @@ class Hogwarts(Adw.Application):
         view.connect("show-notification",
                      lambda v, notif, mid=m["id"]:
                      self.on_web_notification(mid, notif))
+        # DOM-observation fallback (Phase 2b): muse.ai does not fire
+        # web notifications for proactive messages, so watch the
+        # transcript itself. UserScript + message handler on this
+        # view's own content manager; the script self-limits to
+        # muse.ai hosts and fails silently on markup changes.
+        ucm = view.get_user_content_manager()
+        ucm.register_script_message_handler("hogwartsAttention", None)
+        ucm.connect("script-message-received::hogwartsAttention",
+                    lambda _ucm, value, mid=m["id"]:
+                    self._on_dom_message(mid, value))
+        allow_any = os.environ.get("HOGWARTS_DOM_OBSERVER_ANY_HOST") == "1"
+        ucm.add_script(WebKit.UserScript.new(
+            DOM_OBSERVER_JS.replace("__ALLOW_ANY_HOST__",
+                                    "true" if allow_any else "false"),
+            WebKit.UserContentInjectedFrames.TOP_FRAME,
+            WebKit.UserScriptInjectionTime.END, None, None))
         view.load_uri(m["start_url"])
         return view
 
@@ -708,10 +904,10 @@ class Hogwarts(Adw.Application):
             " Notification.requestPermission();",
             -1, None, None, None, None)
 
-    def on_web_notification(self, mid, web_notif):
-        """Forward a muse.ai web notification: badge the sidebar card
-        and/or raise one coalesced desktop notification per Muse.
-        Always handled (True) so WebKit never shows its own duplicate."""
+    def on_attention_event(self, mid, title="", body=""):
+        """Shared badge/desktop path for both triggers (web
+        notification and DOM observation). Burst-deduped inside
+        AttentionState, so both firing together alerts once."""
         active, mapped = self._window_state()
         badge, desktop = self.attention.notify(
             mid, self.current, active, mapped)
@@ -720,8 +916,6 @@ class Hogwarts(Adw.Application):
         if desktop:
             muse = next((m for m in self.muses if m["id"] == mid), None)
             name = muse["name"] if muse else mid
-            title = (web_notif.get_title() or "").strip()
-            body = (web_notif.get_body() or "").strip()
             notif = Gio.Notification.new(
                 f"{name} — {title}" if title and title != name else name)
             if body:
@@ -731,7 +925,44 @@ class Hogwarts(Adw.Application):
                 "app.open-muse", GLib.Variant("s", mid))
             # Stable id per Muse: repeats replace, never stack.
             self.send_notification(f"hogwarts-{mid}", notif)
+
+    def on_web_notification(self, mid, web_notif):
+        """Forward a muse.ai web notification. Always handled (True)
+        so WebKit never shows its own duplicate."""
+        self.on_attention_event(
+            mid, (web_notif.get_title() or "").strip(),
+            (web_notif.get_body() or "").strip())
         return True
+
+    def _on_dom_message(self, mid, value):
+        """Messages from the injected DOM observer. Payload is a JSON
+        string; anything malformed is dropped silently."""
+        try:
+            payload = json.loads(value.to_string())
+        except Exception:
+            return
+        if not isinstance(payload, dict):
+            return
+        kind = payload.get("type")
+        if kind == "assistant-message":
+            preview = payload.get("preview")
+            self.on_attention_event(
+                mid, "", preview.strip() if isinstance(preview, str) else "")
+        elif kind == "dom-ready":
+            # One diagnostic line per baseline so a stale-selector
+            # failure is visible in the log instead of silent forever.
+            print(f"hogwarts: DOM observer armed for {mid} "
+                  f"({payload.get('reason')}): "
+                  f"{payload.get('assistant')} assistant / "
+                  f"{payload.get('user')} user messages, "
+                  f"{payload.get('rows')} thread rows, "
+                  f"log={'yes' if payload.get('log') else 'no'}",
+                  file=sys.stderr)
+            if not payload.get("assistant") and not payload.get("user"):
+                print(f"hogwarts: WARNING no message items matched for "
+                      f"{mid} — muse.ai markup may have changed; "
+                      f"badges will not fire for this pane",
+                      file=sys.stderr)
 
     def _on_open_muse(self, _action, param):
         mid = param.get_string() if param else ""
