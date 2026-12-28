@@ -916,10 +916,11 @@ class Hogwarts(Adw.Application):
         label.set_valign(Gtk.Align.CENTER)
         return label
 
-    def make_view(self, m):
+    def make_view(self, m, session=None):
         data = os.path.join(DATA, m["id"]); cache = os.path.join(CACHE, m["id"])
         os.makedirs(data, exist_ok=True); os.makedirs(cache, exist_ok=True)
-        session = WebKit.NetworkSession.new(data, cache)
+        if session is None:
+            session = WebKit.NetworkSession.new(data, cache)
         # NetworkSession alone keeps cookies in memory only: without
         # persistent storage every restart is a fresh logout (found
         # 2026-12-27 after Balraj signed in and relaunched to a login
@@ -928,7 +929,9 @@ class Hogwarts(Adw.Application):
         cookies.set_accept_policy(WebKit.CookieAcceptPolicy.ALWAYS)
         cookies.set_persistent_storage(os.path.join(data, "cookies.sqlite"),
                                        WebKit.CookiePersistentStorage.SQLITE)
-        session.connect("download-started", self.on_download)
+        if not getattr(session, "_hogwarts_download_hooked", False):
+            session._hogwarts_download_hooked = True
+            session.connect("download-started", self.on_download)
         view = WebKit.WebView(network_session=session)
         s = view.get_settings()
         s.set_user_agent(UA); s.set_enable_developer_extras(True)
@@ -1212,24 +1215,50 @@ class Hogwarts(Adw.Application):
                 before, before_url = list(st["ids"]), st["url"]
             else:
                 return self._poll_finish(mid, "skipped empty-no-baseline")
-            start_url = next(
-                (m["start_url"] for m in self.muses
-                 if m["id"] == mid), "")
-            root = poll_url_is_root(before_url)
-            try:
-                if root and start_url:
-                    view.load_uri(start_url)
-                else:
+            # Refresh mechanism, live-tested 2026-12-28: reloading or
+            # re-loading the root in an EXISTING background view
+            # settles on a blank page (body empty, transcript gone),
+            # while a FRESH view's first load — preload — renders
+            # the main chat. So root panes refresh by building a
+            # replacement view on the same session, comparing, then
+            # swapping it in; the old pane is untouched until the
+            # replacement proves itself. Non-root (thread URL) panes
+            # reload in place, preserving the open chat.
+            muse = next((m for m in self.muses if m["id"] == mid), None)
+            replacement = None
+            if poll_url_is_root(before_url) and muse is not None:
+                try:
+                    replacement = self.make_view(
+                        muse, session=view.get_network_session())
+                except Exception:
+                    replacement = None
+                if replacement is not None:
+                    replacement.set_hexpand(True)
+                    replacement.set_vexpand(True)
+                    replacement.set_halign(Gtk.Align.FILL)
+                    replacement.set_valign(Gtk.Align.FILL)
+                    replacement.set_opacity(0)
+                    replacement.set_can_target(False)
+                    replacement.set_can_focus(False)
+                    self.pane_overlay.add_overlay(replacement)
+            if replacement is None:
+                try:
                     view.reload()
-            except Exception:
-                return self._poll_finish(mid, "skipped reload-failed")
+                except Exception:
+                    return self._poll_finish(mid, "skipped reload-failed")
             settle(before, poll_normalize_url(before_url), None, 0,
-                   recovered=root, empty_streak=0, start_url=start_url,
-                   last_snap={})
+                   replacement, {})
 
-        def settle(before, before_url, last_ids, attempts, recovered,
-                   empty_streak, start_url, last_snap):
+        def discard(replacement):
+            if replacement is not None:
+                self.pane_overlay.remove_overlay(replacement)
+                replacement.destroy()
+
+        def settle(before, before_url, last_ids, attempts,
+                   replacement, last_snap):
+            target = replacement if replacement is not None else view
             if stale():
+                discard(replacement)
                 return self._poll_finish(mid, "skipped switched-to")
             if attempts > int(_poll_env_seconds(
                     "HOGWARTS_POLL_SETTLE_ATTEMPTS", 25)):
@@ -1239,45 +1268,32 @@ class Hogwarts(Adw.Application):
                       f"thread={last_snap.get('thread')!r} "
                       f"body={last_snap.get('body')!r}",
                       file=sys.stderr)
+                discard(replacement)
                 return self._poll_finish(mid, "skipped settle-timeout")
 
             def after_snap(snap):
                 if stale():
+                    discard(replacement)
                     return self._poll_finish(mid, "skipped switched-to")
                 ids = snap["ids"] if snap else []
-                if not ids and not view.is_loading():
-                    # Reload lost the transcript (chat was SPA state).
-                    # Recover once via a fresh root load — the preload
-                    # path, which does render the main chat — and
-                    # compare against the same baseline by id overlap.
-                    if empty_streak >= 6 and not recovered and start_url:
-                        try:
-                            view.load_uri(start_url)
-                        except Exception:
-                            return self._poll_finish(
-                                mid, "skipped reload-failed")
-                        GLib.timeout_add(1000, lambda: (
-                            settle(before, before_url, None, 0,
-                                   True, 0, start_url, snap or {}),
-                            False)[1])
-                        return
-                    empty_streak_next = empty_streak + 1
-                else:
-                    empty_streak_next = 0
-                if view.is_loading() or not ids or ids != last_ids:
+                if target.is_loading() or not ids or ids != last_ids:
                     GLib.timeout_add(1000, lambda: (
                         settle(before, before_url, ids, attempts + 1,
-                               recovered, empty_streak_next, start_url,
-                               snap or {}),
+                               replacement, snap or {}),
                         False)[1])
                     return
-                compare(before, before_url, snap, recovered)
-            self._poll_snapshot(view, after_snap)
+                compare(before, before_url, snap, replacement)
+            self._poll_snapshot(target, after_snap)
 
-        def compare(before, before_url, snap, recovered=False):
+        def compare(before, before_url, snap, replacement=None):
             after = snap["ids"]
             after_url = poll_normalize_url(snap.get("url", ""))
-            if not recovered and before_url and after_url \
+            if replacement is not None:
+                # Replacement proved itself: swap it in as the pane.
+                self.views[mid] = replacement
+                self.pane_overlay.remove_overlay(view)
+                view.destroy()
+            if replacement is None and before_url and after_url \
                     and after_url != before_url:
                 self._poll_note_ids(mid, after_url, after)
                 return self._poll_finish(mid, "rebaselined url-change")
