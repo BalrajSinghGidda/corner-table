@@ -471,7 +471,24 @@ DOM_OBSERVER_JS = r"""
         var gone = 0;
         seen.forEach(function (id) { if (!present.has(id)) gone++; });
         if (fresh.length >= 3 || (seen.size > 4 && gone > seen.size / 2)) {
-          baseline('discontinuity'); return;
+          // First-ever render (baseline was empty): hidden panes do
+          // not render their transcript on preload (observed live
+          // 2026-12-28: 0 messages after 40s), so a background pane
+          // suddenly rendering means something arrived — treat it as
+          // attention. Native suppression still protects the case
+          // where he just switched to that pane himself. A
+          // discontinuity with a non-empty baseline is a chat switch:
+          // re-baseline silently.
+          var firstRender = (seen.size === 0);
+          baseline('discontinuity');
+          if (firstRender) {
+            var assistants = fresh.filter(function (el) {
+              return role(el) === 'assistant';
+            });
+            if (assistants.length) scheduleReport(
+              assistants[assistants.length - 1]);
+          }
+          return;
         }
         var lastEl = lastId ? document.querySelector(
           '[data-message-id="' + CSS.escape(lastId) + '"]') : null;
