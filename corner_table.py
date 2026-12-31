@@ -17,7 +17,7 @@ the pane is focused once (live-tested 2026-12-28, cold start), so
 background panes are periodically reloaded invisibly and the
 assistant ids before/after compared; only genuinely new ids badge.
 """
-import json, os, sys, time
+import json, re, os, sys, time
 
 # Settings pane (2026-12-31): persisted in state.json under
 # "settings". Rendering toggles are read here, before WebKit loads,
@@ -273,6 +273,26 @@ def css_for(p):
         border-color: {p['primary']}; }}
     .corner-table-hint {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
+    .corner-table-close {{ background: transparent; border: none;
+        box-shadow: none; border-radius: 999px; padding: 2px 6px;
+        color: {p['outline']}; font-size: 9pt; }}
+    .corner-table-close:hover {{ background: {p['surfaceContainerHigh']};
+        color: {p['onSurface']}; }}
+    .corner-table-add {{ background: transparent;
+        border: 1px dashed {p['outlineVariant']}; box-shadow: none;
+        border-radius: 14px; padding: 7px 8px; margin: 3px 0;
+        color: {p['onSurfaceVariant']}; }}
+    .corner-table-add:hover {{ background: {p['surfaceContainerLow']};
+        color: {p['onSurface']}; }}
+    .corner-table-settings-entry {{ background: {p['surfaceContainerLow']};
+        border: 1px solid {p['outlineVariant']}; box-shadow: none;
+        border-radius: 14px; padding: 8px; margin-top: 8px;
+        color: {p['onSurfaceVariant']}; }}
+    .corner-table-settings-entry:hover {{ background: {p['surfaceContainer']};
+        color: {p['onSurface']}; }}
+    .corner-table-settings-entry.selected {{
+        background: {p['surfaceContainerHigh']}; color: {p['onSurface']}; }}
+    .corner-table-settings-pane {{ background: {p['background']}; }}
     {accents}
     """.encode()
 
@@ -807,6 +827,7 @@ class CornerTable(Adw.Application):
         # instead of spawning a duplicate sharing the cookie jars.
         super().__init__(application_id=APP_ID)
         self.views = {}; self.current = None; self._preload_queue = []
+        self.showing_settings = False; self._settings_pane = None
         self.attention = AttentionState(); self.badges = {}
         # Poll/reload safeguard state per Muse: last known assistant
         # ids + chat URL (in memory only), cycle generation (bumped
@@ -917,53 +938,16 @@ class CornerTable(Adw.Application):
         self.sidebar.append(rule)
         self._collapsible.append(rule)
 
-        self.buttons = {}
-        for i, m in enumerate(self.muses):
-            b = Gtk.Button()
-            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            avatar = self._avatar(m)
-            avatar.set_halign(Gtk.Align.CENTER)
-            # Attention badge overlays the avatar corner so it stays
-            # visible in the 60px collapsed rail too.
-            overlay = Gtk.Overlay()
-            overlay.set_child(avatar)
-            badge = Gtk.Label(label="")
-            badge.add_css_class("corner-table-badge")
-            badge.set_halign(Gtk.Align.END)
-            badge.set_valign(Gtk.Align.START)
-            badge.set_visible(False)
-            overlay.add_overlay(badge)
-            self.badges[m["id"]] = badge
-            box.append(overlay)
-            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            vb.set_hexpand(True)
-            n = Gtk.Label(label=m["name"], xalign=0)
-            n.add_css_class("corner-table-name")
-            n.set_ellipsize(3)  # Pango.EllipsizeMode.END
-            vb.append(n)
-            if m["role"]:
-                r = Gtk.Label(label=m["role"], xalign=0)
-                r.add_css_class("corner-table-role")
-                r.set_ellipsize(3)
-                vb.append(r)
-            box.append(vb)
-            self._collapsible.append(vb)
-            if i < 9:
-                key = Gtk.Label(label=f"^{i + 1}")
-                key.add_css_class("corner-table-key")
-                key.set_valign(Gtk.Align.CENTER)
-                box.append(key)
-                self._collapsible.append(key)
-            b.set_child(box)
-            b.add_css_class("corner-table-muse")
-            b.add_css_class(f"corner-table-accent-{m['accent']}")
-            tip = m["name"] + (f" — {m['role']}" if m["role"] else "")
-            if i < 9:
-                tip += f"  (Ctrl+{i + 1})"
-            b.set_tooltip_text(tip)
-            self._base_tooltips[m["id"]] = tip
-            b.connect("clicked", lambda _b, mid=m["id"]: self.switch(mid))
-            self.sidebar.append(b); self.buttons[m["id"]] = b
+        self.buttons = {}; self.badges = {}
+        self.muse_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.sidebar.append(self.muse_list)
+        self._build_muse_buttons()
+        add_btn = Gtk.Button(label="+  Add Muse")
+        add_btn.add_css_class("corner-table-add")
+        add_btn.set_tooltip_text("Add a Muse (new isolated session)")
+        add_btn.connect("clicked", lambda *_: self.add_muse_dialog())
+        self.sidebar.append(add_btn)
+        self._add_btn = add_btn
 
         spacer = Gtk.Box(); spacer.set_vexpand(True)
         self.sidebar.append(spacer)
@@ -1018,6 +1002,12 @@ class CornerTable(Adw.Application):
         hint.set_margin_top(8)
         self.sidebar.append(hint)
         self._collapsible.append(hint)
+        self.settings_entry = Gtk.Button(label="⚙  Settings")
+        self.settings_entry.add_css_class("corner-table-settings-entry")
+        self.settings_entry.set_tooltip_text("Settings (Ctrl+,)")
+        self.settings_entry.connect("clicked",
+                                    lambda *_: self.open_settings())
+        self.sidebar.append(self.settings_entry)
 
         # Cap the sidebar allocation exactly: size_request is only a
         # minimum and content natural width would otherwise win.
@@ -1076,10 +1066,17 @@ class CornerTable(Adw.Application):
         self.collapse_btn.set_tooltip_text(
             "Expand sidebar (Ctrl+B)" if self.collapsed
             else "Collapse sidebar (Ctrl+B)")
+        if hasattr(self, "_add_btn"):
+            self._add_btn.set_label("+" if self.collapsed else "+  Add Muse")
+        if hasattr(self, "settings_entry"):
+            self.settings_entry.set_label(
+                "⚙" if self.collapsed else "⚙  Settings")
 
     def set_collapsed(self, collapsed):
         self.collapsed = bool(collapsed)
         self._apply_collapsed()
+        if hasattr(self, "muse_list"):
+            self._build_muse_buttons()
         self.save_state()
 
     def _apply_theme_button(self):
@@ -1106,89 +1103,268 @@ class CornerTable(Adw.Application):
                 self.attention.clear(mid)
                 self._refresh_badge(mid)
 
-    def open_settings(self):
-        if getattr(self, "_settings_win", None) is not None:
-            self._settings_win.present()
+    def _build_muse_buttons(self):
+        child = self.muse_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.muse_list.remove(child)
+            child = nxt
+        self.buttons = {}; self.badges = {}
+        # Collapsible widgets inside cards are rebuilt; drop stale refs
+        # by rebuilding that list segment is complex, so card internals
+        # check collapsed state directly at build time and via CSS.
+        for i, m in enumerate(self.muses):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            b = Gtk.Button(); b.set_hexpand(True)
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            avatar = self._avatar(m)
+            avatar.set_halign(Gtk.Align.CENTER)
+            overlay = Gtk.Overlay(); overlay.set_child(avatar)
+            badge = Gtk.Label(label="")
+            badge.add_css_class("corner-table-badge")
+            badge.set_halign(Gtk.Align.END); badge.set_valign(Gtk.Align.START)
+            badge.set_visible(False)
+            overlay.add_overlay(badge)
+            self.badges[m["id"]] = badge
+            box.append(overlay)
+            vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            vb.set_hexpand(True)
+            n = Gtk.Label(label=m["name"], xalign=0)
+            n.add_css_class("corner-table-name"); n.set_ellipsize(3)
+            vb.append(n)
+            if m["role"]:
+                r = Gtk.Label(label=m["role"], xalign=0)
+                r.add_css_class("corner-table-role"); r.set_ellipsize(3)
+                vb.append(r)
+            vb.set_visible(not self.collapsed)
+            box.append(vb)
+            b.set_child(box)
+            b.add_css_class("corner-table-muse")
+            b.add_css_class(f"corner-table-accent-{m['accent']}")
+            tip = m["name"] + (f" — {m['role']}" if m["role"] else "")
+            if i < 9:
+                tip += f"  (Ctrl+{i + 1})"
+            b.set_tooltip_text(tip)
+            self._base_tooltips[m["id"]] = tip
+            b.connect("clicked", lambda _b, mid=m["id"]: self.switch(mid))
+            if m["id"] == self.current and not self.showing_settings:
+                b.add_css_class("selected")
+            self.buttons[m["id"]] = b
+            # Cross sits where the ^1/^2/^3 key hint was (Balraj
+            # 2026-12-31); nested button stops propagation in GTK4.
+            close = Gtk.Button(label="×")
+            close.add_css_class("corner-table-close")
+            close.set_valign(Gtk.Align.CENTER)
+            close.set_tooltip_text(f"Remove {m['name']} from roster")
+            close.set_visible(not self.collapsed)
+            close.connect("clicked",
+                          lambda _b, mid=m["id"]: self.remove_muse_dialog(mid))
+            box.append(close)
+            row.append(b)
+            self.muse_list.append(row)
+            self._refresh_badge(m["id"])
+
+    def _save_roster(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(ROSTER_FILE, "w") as f:
+                json.dump(self.muses, f, indent=2, ensure_ascii=False)
+                f.write("\n")
+        except Exception as e:
+            print(f"corner-table: roster save failed {e!r}", file=sys.stderr)
+
+    def add_muse_dialog(self):
+        dlg = Adw.AlertDialog(
+            heading="Add a Muse",
+            body="Creates a roster entry with its own isolated session. "
+                 "Sign in on the new pane when it opens.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("add", "Add")
+        dlg.set_response_appearance("add", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("add"); dlg.set_close_response("cancel")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        name_e = Gtk.Entry(placeholder_text="Name (e.g. Ivy)")
+        role_e = Gtk.Entry(placeholder_text="Role (optional)")
+        emoji_e = Gtk.Entry(placeholder_text="Emoji (optional, e.g. 🌿)")
+        for e in (name_e, role_e, emoji_e):
+            box.append(e)
+        dlg.set_extra_child(box)
+        def on_resp(_d, resp):
+            if resp != "add":
+                return
+            name = name_e.get_text().strip()
+            if not name:
+                return
+            base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "muse"
+            mid, n = base, 2
+            ids = {m["id"] for m in self.muses}
+            while mid in ids:
+                mid = f"{base}-{n}"; n += 1
+            accents = ("primary", "tertiary", "secondary")
+            self.muses.append({
+                "id": mid, "name": name,
+                "role": role_e.get_text().strip(),
+                "emoji": emoji_e.get_text().strip() or "✦",
+                "avatar": "",
+                "accent": accents[len(self.muses) % 3],
+                "start_url": "https://muse.ai"})
+            self._save_roster(); self._build_muse_buttons()
+            self._refresh_settings_roster()
+            print(f"corner-table: added muse {mid}", file=sys.stderr)
+            self.switch(mid)
+        dlg.connect("response", on_resp)
+        dlg.present(self.win)
+
+    def remove_muse_dialog(self, mid):
+        muse = next((m for m in self.muses if m["id"] == mid), None)
+        if muse is None:
             return
-        win = Adw.PreferencesWindow(
-            title="Corner Table Settings", transient_for=self.win,
-            modal=False, default_width=460, default_height=620)
-        self._settings_win = win
-        win.connect("close-request",
-                    lambda *_: (setattr(self, "_settings_win", None),
-                                False)[1])
-        page = Adw.PreferencesPage(title="Settings", icon_name="⚙")
-        win.add(page)
+        if len(self.muses) <= 1:
+            dlg = Adw.AlertDialog(
+                heading="Keep at least one Muse",
+                body="The last Muse on the roster can't be removed.")
+            dlg.add_response("ok", "OK"); dlg.present(self.win); return
+        dlg = Adw.AlertDialog(
+            heading=f"Remove {muse['name']}?",
+            body="Removed from the roster and sidebar. Session data "
+                 "(sign-in) stays on disk, so re-adding restores it.")
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("remove", "Remove")
+        dlg.set_response_appearance("remove",
+                                    Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_close_response("cancel")
+        def on_resp(_d, resp):
+            if resp == "remove":
+                self._remove_muse(mid)
+        dlg.connect("response", on_resp)
+        dlg.present(self.win)
 
-        appearance = Adw.PreferencesGroup(title="Appearance")
-        page.add(appearance)
-        theme_row = Adw.ComboRow(
-            title="Theme",
-            subtitle="System follows matugen; pink is manual")
-        theme_row.set_model(Gtk.StringList.new(
-            ["System (matugen)", "Pink"]))
-        theme_row.set_selected(1 if self.theme_mode == "pink" else 0)
-        theme_row.connect(
-            "notify::selected",
-            lambda row, _p: self._settings_theme(row.get_selected()))
-        appearance.add(theme_row)
+    def _remove_muse(self, mid):
+        self.muses = [m for m in self.muses if m["id"] != mid]
+        self._save_roster()
+        view = self.views.pop(mid, None)
+        if view is not None:
+            try:
+                view.stop_loading()
+                self.pane_overlay.remove_pane(view)
+                view.terminate_web_process()
+            except Exception:
+                pass
+        self._poll.pop(mid, None)
+        self.attention.clear(mid)
+        self.withdraw_notification(f"corner-table-{mid}")
+        print(f"corner-table: removed muse {mid} (data kept)",
+              file=sys.stderr)
+        self._build_muse_buttons(); self._refresh_settings_roster()
+        if self.current == mid or self.current not in self.buttons:
+            self.switch(self.muses[0]["id"])
 
-        alerts = Adw.PreferencesGroup(title="Alerts")
-        page.add(alerts)
-        for key, title, subtitle in (
-                ("badges", "Sidebar badges",
-                 "Count pill on a Muse's card"),
-                ("popups", "Desktop popups",
-                 "Notification when a Muse messages")):
-            row = Adw.SwitchRow(title=title, subtitle=subtitle,
-                                active=self.settings[key])
-            row.connect("notify::active",
-                        lambda r, _p, k=key:
-                        self._set_setting(k, r.get_active()))
-            alerts.add(row)
-
-        rendering = Adw.PreferencesGroup(
-            title="Rendering",
-            description="Compositing and DMA-BUF apply on next launch")
-        page.add(rendering)
-        for key, title, subtitle in (
-                ("compositing", "WebKit compositing mode",
-                 "Off fixes garbled streaming text (next launch)"),
-                ("dmabuf", "DMA-BUF renderer",
-                 "On is faster; off is software compositing "
-                 "(next launch)"),
-                ("smooth_scrolling", "Smooth scrolling",
-                 "Applies immediately")):
-            row = Adw.SwitchRow(title=title, subtitle=subtitle,
-                                active=self.settings[key])
-            row.connect("notify::active",
-                        lambda r, _p, k=key:
-                        self._set_setting(k, r.get_active()))
-            rendering.add(row)
-
-        files = Adw.PreferencesGroup(title="Files")
-        page.add(files)
-        dl = Adw.ActionRow(title="Downloads folder",
-                           subtitle=DOWNLOAD_DIR)
-        open_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
-        open_btn.connect(
-            "clicked",
-            lambda *_: Gio.AppInfo.launch_default_for_uri(
-                "file://" + DOWNLOAD_DIR, None))
-        dl.add_suffix(open_btn)
-        files.add(dl)
-
-        roster = Adw.PreferencesGroup(
-            title="Staff",
-            description="Roster lives in ~/.config/corner-table/"
-                        "muses.json; sessions stay signed in per Muse")
-        page.add(roster)
+    def _refresh_settings_roster(self):
+        group = getattr(self, "_settings_roster_group", None)
+        if group is None:
+            return
+        for row in getattr(self, "_settings_roster_rows", []):
+            group.remove(row)
+        self._settings_roster_rows = []
         for m in self.muses:
             row = Adw.ActionRow(
                 title=f"{m['emoji']}  {m['name']}",
                 subtitle=m["role"] or m["id"])
-            roster.add(row)
-        win.present()
+            rm = Gtk.Button(label="×", valign=Gtk.Align.CENTER)
+            rm.add_css_class("corner-table-close")
+            rm.set_tooltip_text(f"Remove {m['name']}")
+            rm.connect("clicked",
+                       lambda _b, mid=m["id"]: self.remove_muse_dialog(mid))
+            row.add_suffix(rm)
+            group.add(row); self._settings_roster_rows.append(row)
+
+    def open_settings(self):
+        # Settings is a pane like the Muse panes (Balraj 2026-12-31),
+        # not a popup: it lives in the PaneStack and is raised on top.
+        if self._settings_pane is None:
+            page = Adw.PreferencesPage(title="Settings", icon_name="⚙")
+            page.add_css_class("corner-table-settings-pane")
+            appearance = Adw.PreferencesGroup(title="Appearance")
+            page.add(appearance)
+            theme_row = Adw.ComboRow(
+                title="Theme",
+                subtitle="System follows matugen; pink is manual")
+            theme_row.set_model(Gtk.StringList.new(
+                ["System (matugen)", "Pink"]))
+            theme_row.set_selected(1 if self.theme_mode == "pink" else 0)
+            theme_row.connect(
+                "notify::selected",
+                lambda row, _p: self._settings_theme(row.get_selected()))
+            appearance.add(theme_row)
+            alerts = Adw.PreferencesGroup(title="Alerts")
+            page.add(alerts)
+            for key, title, subtitle in (
+                    ("badges", "Sidebar badges",
+                     "Count pill on a Muse's card"),
+                    ("popups", "Desktop popups",
+                     "Notification when a Muse messages")):
+                row = Adw.SwitchRow(title=title, subtitle=subtitle,
+                                    active=self.settings[key])
+                row.connect("notify::active",
+                            lambda r, _p, k=key:
+                            self._set_setting(k, r.get_active()))
+                alerts.add(row)
+            rendering = Adw.PreferencesGroup(
+                title="Rendering",
+                description="Compositing and DMA-BUF apply on next launch")
+            page.add(rendering)
+            for key, title, subtitle in (
+                    ("compositing", "WebKit compositing mode",
+                     "Off fixes garbled streaming text (next launch)"),
+                    ("dmabuf", "DMA-BUF renderer",
+                     "On is faster; off is software compositing "
+                     "(next launch)"),
+                    ("smooth_scrolling", "Smooth scrolling",
+                     "Applies immediately")):
+                row = Adw.SwitchRow(title=title, subtitle=subtitle,
+                                    active=self.settings[key])
+                row.connect("notify::active",
+                            lambda r, _p, k=key:
+                            self._set_setting(k, r.get_active()))
+                rendering.add(row)
+            files = Adw.PreferencesGroup(title="Files")
+            page.add(files)
+            dl = Adw.ActionRow(title="Downloads folder",
+                               subtitle=DOWNLOAD_DIR)
+            open_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+            open_btn.connect(
+                "clicked",
+                lambda *_: Gio.AppInfo.launch_default_for_uri(
+                    "file://" + DOWNLOAD_DIR, None))
+            dl.add_suffix(open_btn); files.add(dl)
+            roster = Adw.PreferencesGroup(
+                title="Staff",
+                description="Add or remove Muses; removing keeps the "
+                            "session data on disk")
+            page.add(roster)
+            self._settings_roster_group = roster
+            self._settings_roster_rows = []
+            self._refresh_settings_roster()
+            add_row = Adw.ActionRow(title="Add a Muse",
+                                    subtitle="New isolated session + sign-in")
+            add_btn = Gtk.Button(label="+ Add", valign=Gtk.Align.CENTER)
+            add_btn.connect("clicked",
+                            lambda *_: self.add_muse_dialog())
+            add_row.add_suffix(add_btn); roster.add(add_row)
+            self._settings_pane = page
+            page.set_hexpand(True); page.set_vexpand(True)
+            self.pane_overlay.add_pane(page)
+        self.showing_settings = True
+        for v in self.views.values():
+            v.set_can_target(False); v.set_can_focus(False)
+        self._settings_pane.set_can_target(True)
+        self._settings_pane.set_can_focus(True)
+        self.pane_overlay.raise_pane(self._settings_pane)
+        for b in self.buttons.values():
+            b.remove_css_class("selected")
+        self.settings_entry.add_css_class("selected")
+        self.win.set_title("Corner Table — Settings")
+        print("corner-table: settings pane shown", file=sys.stderr)
 
     def _settings_theme(self, selected):
         mode = "pink" if selected == 1 else "system"
@@ -1378,7 +1554,7 @@ class CornerTable(Adw.Application):
         AttentionState, so both firing together alerts once."""
         active, mapped = self._window_state()
         badge, desktop = self.attention.notify(
-            mid, self.current, active, mapped)
+            mid, None if self.showing_settings else self.current, active, mapped)
         if not self.settings.get("badges", True):
             badge = False
         if not self.settings.get("popups", True):
@@ -1524,7 +1700,7 @@ class CornerTable(Adw.Application):
         view = self.views.get(mid)
         if view is None:
             return self._poll_finish(mid, "skipped not-loaded")
-        if mid == self.current:
+        if mid == self.current and not self.showing_settings:
             return self._poll_finish(mid, "skipped current")
         if st["inflight"]:
             return self._poll_finish(mid, "skipped inflight")
@@ -1537,7 +1713,7 @@ class CornerTable(Adw.Application):
         gen = st["gen"]
 
         def stale():
-            return gen != st["gen"] or mid == self.current
+            return gen != st["gen"] or (mid == self.current and not self.showing_settings)
 
         def before_snap(snap):
             if stale():
@@ -1744,6 +1920,12 @@ class CornerTable(Adw.Application):
         self._poll_state(mid)["gen"] += 1
         previous = self.current
         self.current = mid
+        self.showing_settings = False
+        if hasattr(self, "settings_entry"):
+            self.settings_entry.remove_css_class("selected")
+        if self._settings_pane is not None:
+            self._settings_pane.set_can_target(False)
+            self._settings_pane.set_can_focus(False)
         # He is looking at this pane: whatever is in its transcript
         # is seen, so seed the poll baseline from it (a cancelled
         # cycle must not recount messages he already read). Same for
