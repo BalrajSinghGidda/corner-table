@@ -925,8 +925,18 @@ class CornerTable(Adw.Application):
         subtitle = Gtk.Label(label="Balraj + Corner Table", xalign=0)
         subtitle.add_css_class("corner-table-subtitle"); subtitle.set_ellipsize(3)
         title_box.append(title); title_box.append(subtitle)
+        title_box.set_hexpand(True)
         header.append(title_box)
         self._collapsible.append(title_box)
+        # Collapse lives at the top by the title (Balraj 2026-12-31);
+        # no small theme/settings buttons anywhere in the sidebar.
+        self.collapse_btn = Gtk.Button(label="⇤")
+        self.collapse_btn.add_css_class("corner-table-tool")
+        self.collapse_btn.set_valign(Gtk.Align.START)
+        self.collapse_btn.set_tooltip_text("Collapse sidebar (Ctrl+B)")
+        self.collapse_btn.connect(
+            "clicked", lambda *_: self.set_collapsed(not self.collapsed))
+        header.append(self.collapse_btn)
         self.sidebar.append(header)
 
         section = Gtk.Label(xalign=0)
@@ -969,29 +979,6 @@ class CornerTable(Adw.Application):
         card.append(names)
         self._collapsible.append(names)
         self.sidebar.append(card)
-
-        tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self.tools = tools
-        tools.set_halign(Gtk.Align.CENTER)
-        self.collapse_btn = Gtk.Button(label="⇤")
-        self.collapse_btn.add_css_class("corner-table-tool")
-        self.collapse_btn.set_tooltip_text("Collapse sidebar (Ctrl+B)")
-        self.collapse_btn.connect("clicked",
-                                  lambda *_: self.set_collapsed(not self.collapsed))
-        tools.append(self.collapse_btn)
-        self.theme_btn = Gtk.Button(label="♥")
-        self.theme_btn.add_css_class("corner-table-tool")
-        self.theme_btn.set_tooltip_text(
-            "Pink theme (manual; system/matugen is the default)")
-        self.theme_btn.connect("clicked", lambda *_: self.toggle_theme())
-        tools.append(self.theme_btn)
-        self.settings_btn = Gtk.Button(label="⚙")
-        self.settings_btn.add_css_class("corner-table-tool")
-        self.settings_btn.set_tooltip_text("Settings (Ctrl+,)")
-        self.settings_btn.connect("clicked",
-                                  lambda *_: self.open_settings())
-        tools.append(self.settings_btn)
-        self.sidebar.append(tools)
 
         last_key = min(len(self.muses), 9)
         hint_text = (f"Ctrl+1–{last_key} switch · Ctrl+Tab\n"
@@ -1059,9 +1046,6 @@ class CornerTable(Adw.Application):
             self.sidebar.remove_css_class("collapsed")
         for widget in self._collapsible:
             widget.set_visible(not self.collapsed)
-        self.tools.set_orientation(
-            Gtk.Orientation.VERTICAL if self.collapsed
-            else Gtk.Orientation.HORIZONTAL)
         self.collapse_btn.set_label("⇥" if self.collapsed else "⇤")
         self.collapse_btn.set_tooltip_text(
             "Expand sidebar (Ctrl+B)" if self.collapsed
@@ -1080,10 +1064,7 @@ class CornerTable(Adw.Application):
         self.save_state()
 
     def _apply_theme_button(self):
-        if self.theme_mode == "pink":
-            self.theme_btn.add_css_class("active")
-        else:
-            self.theme_btn.remove_css_class("active")
+        pass  # theme lives in Settings now; no sidebar button
 
     def toggle_theme(self):
         self.theme_mode = "pink" if self.theme_mode == "system" else "system"
