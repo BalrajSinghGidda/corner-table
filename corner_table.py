@@ -201,9 +201,14 @@ def load_palette(mode="system"):
     return palette
 
 def css_for(p):
-    # RyoPulse visual language: tendril cards (14px radius), nav rows on
-    # surfaceContainer, active row lifted + accent border, mono section
-    # labels, heart logo mark in the primary accent.
+    # Tendril/Lithic design language, tokens from RyoPulse's own
+    # implementation (ryopulse/native theme.py lithic style, Balraj
+    # 2026-12-31): cut corners
+    # (GTK CSS cannot clip a chamfer, so square 0-radius is the honest
+    # equivalent, as in RyoPulse's lithic style), hard outline borders,
+    # mono type, flat panels. Palette stays matugen/system (pink
+    # manual) so the app follows the wallpaper; tendril's signature
+    # palette would fight that, shape/type carry the language.
     accents = ""
     for name in ("primary", "secondary", "tertiary"):
         accents += f"""
@@ -217,24 +222,24 @@ def css_for(p):
         background: {p[name]}; color: {p['on' + name.capitalize()]}; }}
     """
     return f"""
-    window, label, button {{ font-family: Geologica, sans-serif; }}
+    window, label, button {{ font-family: monospace; }}
     .corner-table-window {{ background: {p['background']}; color: {p['onSurface']}; }}
     .corner-table-sidebar {{ background: {p['background']};
-        border-right: 1px solid {p['outlineVariant']}; padding: 14px 8px; }}
+        border-right: 1px solid {p['outline']}; padding: 14px 8px; }}
     .corner-table-sidebar.collapsed {{ padding: 14px 8px; }}
     .corner-table-title {{ font-size: 12pt; font-weight: 700; letter-spacing: 1px;
         color: {p['onSurface']}; }}
     .corner-table-title-mark {{ color: {p['primary']}; font-weight: 700;
         font-size: 13pt; }}
-    .corner-table-subtitle {{ font-size: 8.5pt; color: {p['onSurfaceVariant']}; }}
+    .corner-table-subtitle {{ font-size: 7.5pt; color: {p['onSurfaceVariant']}; }}
     .corner-table-section {{ font-family: monospace; font-size: 8pt;
         letter-spacing: 2px; color: {p['outline']}; margin-top: 16px; }}
     .corner-table-section-num {{ color: {p['primary']}; }}
     .corner-table-rule {{ background: {p['outlineVariant']}; min-height: 1px;
         margin: 6px 0 10px 0; }}
     .corner-table-muse {{ background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outlineVariant']}; box-shadow: none;
-        border-radius: 14px; padding: 7px 8px; margin: 3px 0;
+        border: 1px solid {p['outline']}; box-shadow: none;
+        border-radius: 0px; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
     .corner-table-muse:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
@@ -243,29 +248,29 @@ def css_for(p):
     .corner-table-sidebar.collapsed .corner-table-muse {{ padding: 6px 4px; }}
     .corner-table-sidebar.collapsed .corner-table-card {{ padding: 6px; }}
     .corner-table-avatar {{ background: {p['surfaceContainerHighest']};
-        border: 1px solid {p['outlineVariant']}; border-radius: 999px;
+        border: 1px solid {p['outline']}; border-radius: 0px;
         min-width: 30px; min-height: 30px; font-size: 13pt; }}
-    .corner-table-avatar-img {{ border-radius: 999px; }}
+    .corner-table-avatar-img {{ border-radius: 0px; }}
     .corner-table-name {{ font-size: 10.5pt; font-weight: 700; }}
     .corner-table-role {{ font-size: 8pt; color: {p['outline']}; }}
     .corner-table-muse.selected .corner-table-role {{ color: {p['onSurfaceVariant']}; }}
     .corner-table-key {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
-    .corner-table-badge {{ border-radius: 999px; min-width: 16px;
+    .corner-table-badge {{ border-radius: 0px; min-width: 16px;
         min-height: 16px; padding: 0 4px; font-size: 7.5pt;
         font-weight: 700; }}
     .corner-table-card {{ background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outlineVariant']}; border-radius: 14px;
+        border: 1px solid {p['outline']}; border-radius: 0px;
         padding: 10px; }}
     .corner-table-card:hover {{ border-color: {p['primary']}; }}
     .corner-table-profile-name {{ font-size: 9.5pt; font-weight: 700;
         color: {p['onSurface']}; }}
     .corner-table-profile-sub {{ font-size: 8.5pt; color: {p['primary']}; }}
     .corner-table-avatar-small {{ background: {p['primaryContainer']};
-        color: {p['onPrimaryContainer']}; border-radius: 999px;
+        color: {p['onPrimaryContainer']}; border-radius: 0px;
         font-size: 10pt; font-weight: 700; min-width: 28px; min-height: 28px; }}
     .corner-table-tool {{ background: transparent; border: 1px solid transparent;
-        box-shadow: none; border-radius: 8px; padding: 5px 7px;
+        box-shadow: none; border-radius: 0px; padding: 5px 7px;
         color: {p['onSurfaceVariant']}; font-size: 10pt; }}
     .corner-table-tool:hover {{ background: {p['surfaceContainerLow']};
         border-color: {p['outlineVariant']}; color: {p['onSurface']}; }}
@@ -274,25 +279,35 @@ def css_for(p):
     .corner-table-hint {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
     .corner-table-close {{ background: transparent; border: none;
-        box-shadow: none; border-radius: 999px; padding: 2px 6px;
+        box-shadow: none; border-radius: 0px; padding: 2px 6px;
         color: {p['outline']}; font-size: 9pt; }}
     .corner-table-close:hover {{ background: {p['surfaceContainerHigh']};
         color: {p['onSurface']}; }}
     .corner-table-add {{ background: transparent;
-        border: 1px dashed {p['outlineVariant']}; box-shadow: none;
-        border-radius: 14px; padding: 7px 8px; margin: 3px 0;
+        border: 1px dashed {p['outline']}; box-shadow: none;
+        border-radius: 0px; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
     .corner-table-add:hover {{ background: {p['surfaceContainerLow']};
         color: {p['onSurface']}; }}
     .corner-table-settings-entry {{ background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outlineVariant']}; box-shadow: none;
-        border-radius: 14px; padding: 8px; margin-top: 8px;
+        border: 1px solid {p['outline']}; box-shadow: none;
+        border-radius: 0px; padding: 8px; margin-top: 8px;
         color: {p['onSurfaceVariant']}; }}
     .corner-table-settings-entry:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
     .corner-table-settings-entry.selected {{
         background: {p['surfaceContainerHigh']}; color: {p['onSurface']}; }}
-    .corner-table-settings-pane {{ background: {p['background']}; }}
+    .corner-table-settings-pane {{ background: {p['background']};
+        font-family: monospace; }}
+    .corner-table-settings-pane row, .corner-table-settings-pane button,
+    .corner-table-settings-pane switch, .corner-table-settings-pane combobox,
+    .corner-table-settings-pane entry {{ border-radius: 0px; }}
+    .corner-table-settings-pane .boxed-list {{
+        background: {p['surfaceContainerLow']};
+        border: 1px solid {p['outline']}; border-radius: 0px;
+        box-shadow: none; }}
+    .corner-table-settings-pane .boxed-list > row {{
+        background: transparent; border-radius: 0px; }}
     {accents}
     """.encode()
 
