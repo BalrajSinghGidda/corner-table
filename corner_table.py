@@ -18,12 +18,37 @@ background panes are periodically reloaded invisibly and the
 assistant ids before/after compared; only genuinely new ids badge.
 """
 import json, os, sys, time
+
+# Settings pane (2026-12-31): persisted in state.json under
+# "settings". Rendering toggles are read here, before WebKit loads,
+# because they become WebKit env vars; env vars still override.
+SETTINGS_DEFAULTS = {
+    "badges": True, "popups": True,
+    "compositing": False, "dmabuf": True, "smooth_scrolling": True,
+}
+
+def _early_settings():
+    try:
+        state_path = os.path.join(
+            os.environ.get("XDG_DATA_HOME")
+            or os.path.join(os.path.expanduser("~"), ".local", "share"),
+            "corner-table", "state.json")
+        with open(state_path) as f:
+            saved = json.load(f).get("settings") or {}
+        return {**SETTINGS_DEFAULTS,
+                **{k: bool(v) for k, v in saved.items()
+                   if k in SETTINGS_DEFAULTS}}
+    except Exception:
+        return dict(SETTINGS_DEFAULTS)
+
+EARLY_SETTINGS = _early_settings()
 # Ghosting fix 2026-12-28 is opaque PaneStack stacking (no
 # transparency compositing). DMABUF-disable was applied alongside
 # but made the app feel slow (software compositing, 3 mapped
 # panes), so it is opt-in only now: CORNER_TABLE_DISABLE_DMABUF=1.
 # If ghosting returns, re-enable via that env var.
-if os.environ.get("CORNER_TABLE_DISABLE_DMABUF") == "1":
+if os.environ.get("CORNER_TABLE_DISABLE_DMABUF") == "1" \
+        or not EARLY_SETTINGS["dmabuf"]:
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 # Text-glitch fix 2026-12-31: words garbled during streaming/popup
 # repaints on the Dell (i915, fractional scale 1.2). WebKitGTK's
@@ -31,7 +56,10 @@ if os.environ.get("CORNER_TABLE_DISABLE_DMABUF") == "1":
 # opaque-stacked anyway, so paint without compositing mode and keep
 # the DMA-BUF renderer (disabling that was the slow path). Opt back
 # in with CORNER_TABLE_COMPOSITING=1.
-if os.environ.get("CORNER_TABLE_COMPOSITING") != "1":
+if os.environ.get("CORNER_TABLE_COMPOSITING") == "1":
+    pass
+elif os.environ.get("CORNER_TABLE_COMPOSITING") == "0" \
+        or not EARLY_SETTINGS["compositing"]:
     os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
@@ -787,6 +815,10 @@ class CornerTable(Adw.Application):
         self._base_tooltips = {}
         self.muses = load_roster()
         self.state = self._load_state()
+        saved = self.state.get("settings") or {}
+        self.settings = {**SETTINGS_DEFAULTS,
+                         **{k: bool(v) for k, v in saved.items()
+                            if k in SETTINGS_DEFAULTS}}
         self.collapsed = bool(self.state.get("collapsed", False))
         self.theme_mode = (self.state.get("theme")
                            if self.state.get("theme") in ("system", "pink")
@@ -808,6 +840,8 @@ class CornerTable(Adw.Application):
             self.state["last"] = self.current
         self.state["collapsed"] = bool(getattr(self, "collapsed", False))
         self.state["theme"] = getattr(self, "theme_mode", "system")
+        if hasattr(self, "settings"):
+            self.state["settings"] = self.settings
         self.state["maximized"] = bool(self.win.is_maximized())
         if not self.win.is_maximized():
             width, height = self.win.get_width(), self.win.get_height()
@@ -967,6 +1001,12 @@ class CornerTable(Adw.Application):
             "Pink theme (manual; system/matugen is the default)")
         self.theme_btn.connect("clicked", lambda *_: self.toggle_theme())
         tools.append(self.theme_btn)
+        self.settings_btn = Gtk.Button(label="⚙")
+        self.settings_btn.add_css_class("corner-table-tool")
+        self.settings_btn.set_tooltip_text("Settings (Ctrl+,)")
+        self.settings_btn.connect("clicked",
+                                  lambda *_: self.open_settings())
+        tools.append(self.settings_btn)
         self.sidebar.append(tools)
 
         last_key = min(len(self.muses), 9)
@@ -1054,6 +1094,107 @@ class CornerTable(Adw.Application):
         self._apply_theme_button()
         self.save_state()
 
+    def _set_setting(self, key, value):
+        self.settings[key] = bool(value)
+        self.save_state()
+        if key == "smooth_scrolling":
+            for view in self.views.values():
+                view.get_settings().set_enable_smooth_scrolling(
+                    bool(value))
+        if key == "badges" and not value:
+            for mid in list(self.badges):
+                self.attention.clear(mid)
+                self._refresh_badge(mid)
+
+    def open_settings(self):
+        if getattr(self, "_settings_win", None) is not None:
+            self._settings_win.present()
+            return
+        win = Adw.PreferencesWindow(
+            title="Corner Table Settings", transient_for=self.win,
+            modal=False, default_width=460, default_height=620)
+        self._settings_win = win
+        win.connect("close-request",
+                    lambda *_: (setattr(self, "_settings_win", None),
+                                False)[1])
+        page = Adw.PreferencesPage(title="Settings", icon_name="⚙")
+        win.add(page)
+
+        appearance = Adw.PreferencesGroup(title="Appearance")
+        page.add(appearance)
+        theme_row = Adw.ComboRow(
+            title="Theme",
+            subtitle="System follows matugen; pink is manual")
+        theme_row.set_model(Gtk.StringList.new(
+            ["System (matugen)", "Pink"]))
+        theme_row.set_selected(1 if self.theme_mode == "pink" else 0)
+        theme_row.connect(
+            "notify::selected",
+            lambda row, _p: self._settings_theme(row.get_selected()))
+        appearance.add(theme_row)
+
+        alerts = Adw.PreferencesGroup(title="Alerts")
+        page.add(alerts)
+        for key, title, subtitle in (
+                ("badges", "Sidebar badges",
+                 "Count pill on a Muse's card"),
+                ("popups", "Desktop popups",
+                 "Notification when a Muse messages")):
+            row = Adw.SwitchRow(title=title, subtitle=subtitle,
+                                active=self.settings[key])
+            row.connect("notify::active",
+                        lambda r, _p, k=key:
+                        self._set_setting(k, r.get_active()))
+            alerts.add(row)
+
+        rendering = Adw.PreferencesGroup(
+            title="Rendering",
+            description="Compositing and DMA-BUF apply on next launch")
+        page.add(rendering)
+        for key, title, subtitle in (
+                ("compositing", "WebKit compositing mode",
+                 "Off fixes garbled streaming text (next launch)"),
+                ("dmabuf", "DMA-BUF renderer",
+                 "On is faster; off is software compositing "
+                 "(next launch)"),
+                ("smooth_scrolling", "Smooth scrolling",
+                 "Applies immediately")):
+            row = Adw.SwitchRow(title=title, subtitle=subtitle,
+                                active=self.settings[key])
+            row.connect("notify::active",
+                        lambda r, _p, k=key:
+                        self._set_setting(k, r.get_active()))
+            rendering.add(row)
+
+        files = Adw.PreferencesGroup(title="Files")
+        page.add(files)
+        dl = Adw.ActionRow(title="Downloads folder",
+                           subtitle=DOWNLOAD_DIR)
+        open_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
+        open_btn.connect(
+            "clicked",
+            lambda *_: Gio.AppInfo.launch_default_for_uri(
+                "file://" + DOWNLOAD_DIR, None))
+        dl.add_suffix(open_btn)
+        files.add(dl)
+
+        roster = Adw.PreferencesGroup(
+            title="Staff",
+            description="Roster lives in ~/.config/corner-table/"
+                        "muses.json; sessions stay signed in per Muse")
+        page.add(roster)
+        for m in self.muses:
+            row = Adw.ActionRow(
+                title=f"{m['emoji']}  {m['name']}",
+                subtitle=m["role"] or m["id"])
+            roster.add(row)
+        win.present()
+
+    def _settings_theme(self, selected):
+        mode = "pink" if selected == 1 else "system"
+        if mode != self.theme_mode:
+            self.toggle_theme()
+
     def _avatar(self, m):
         if m["avatar"] and os.path.isfile(m["avatar"]):
             img = Gtk.Image.new_from_file(m["avatar"])
@@ -1089,7 +1230,8 @@ class CornerTable(Adw.Application):
         # but streaming felt slow with calm-repaint settings, so
         # smooth scrolling + canvas acceleration back on and hardware
         # acceleration always (DMA-BUF renderer stays on).
-        s.set_enable_smooth_scrolling(True)
+        s.set_enable_smooth_scrolling(
+            self.settings.get("smooth_scrolling", True))
         s.set_enable_2d_canvas_acceleration(True)
         s.set_hardware_acceleration_policy(
             WebKit.HardwareAccelerationPolicy.ALWAYS)
@@ -1237,6 +1379,10 @@ class CornerTable(Adw.Application):
         active, mapped = self._window_state()
         badge, desktop = self.attention.notify(
             mid, self.current, active, mapped)
+        if not self.settings.get("badges", True):
+            badge = False
+        if not self.settings.get("popups", True):
+            desktop = False
         print(f"corner-table: attention {mid} badge={badge} "
               f"desktop={desktop} current={self.current}",
               file=sys.stderr)
@@ -1626,6 +1772,8 @@ class CornerTable(Adw.Application):
     def on_key(self, ctrl, keyval, keycode, state):
         if not (state & Gdk.ModifierType.CONTROL_MASK): return False
         name = Gdk.keyval_name(keyval) or ""
+        if name == "comma":
+            self.open_settings(); return True
         if name.lower() == "b":
             self.set_collapsed(not self.collapsed); return True
         if name.isdigit() and 1 <= int(name) <= min(len(self.muses), 9):
