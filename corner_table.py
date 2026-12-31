@@ -1150,16 +1150,14 @@ class CornerTable(Adw.Application):
             if m["id"] == self.current and not self.showing_settings:
                 b.add_css_class("selected")
             self.buttons[m["id"]] = b
-            # Cross sits where the ^1/^2/^3 key hint was (Balraj
-            # 2026-12-31); nested button stops propagation in GTK4.
-            close = Gtk.Button(label="×")
-            close.add_css_class("corner-table-close")
-            close.set_valign(Gtk.Align.CENTER)
-            close.set_tooltip_text(f"Remove {m['name']} from roster")
-            close.set_visible(not self.collapsed)
-            close.connect("clicked",
-                          lambda _b, mid=m["id"]: self.remove_muse_dialog(mid))
-            box.append(close)
+            # No remove cross on sidebar cards (Balraj 2026-12-31:
+            # accidental click risk); add/remove lives in Settings.
+            if i < 9:
+                key = Gtk.Label(label=f"^{i + 1}")
+                key.add_css_class("corner-table-key")
+                key.set_valign(Gtk.Align.CENTER)
+                key.set_visible(not self.collapsed)
+                box.append(key)
             row.append(b)
             self.muse_list.append(row)
             self._refresh_badge(m["id"])
