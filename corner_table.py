@@ -467,7 +467,21 @@ POLL_SNAPSHOT_JS = r"""
       body: (document.body ? document.body.innerText : '')
         .replace(/\s+/g, ' ').trim().slice(0, 160),
       thread: (document.querySelector('a[href*="/thread/"]') || {})
-        .href || ''});
+        .href || '',
+      unread: (function () {
+        var rows = document.querySelectorAll(
+          '[data-testid="hatch-thread-row"]');
+        if (!rows.length) return null;
+        var out = [];
+        Array.prototype.forEach.call(rows, function (r) {
+          var t = (r.innerText || '').replace(/\s+/g, ' ').trim();
+          if (t.indexOf('Unread updates') < 0) return;
+          var span = r.querySelector('span[title]');
+          out.push(span ? span.getAttribute('title')
+                        : t.replace('Unread updates', '').trim());
+        });
+        return out;
+      })()});
   } catch (e) { return ''; }
 })()
 """
@@ -545,6 +559,7 @@ DOM_OBSERVER_JS = r"""
                   assistant: it.filter(function (e) { return role(e) === 'assistant'; }).length,
                   user: it.filter(function (e) { return role(e) === 'user'; }).length,
                   rows: document.querySelectorAll('[data-testid="hatch-thread-row"]').length,
+                  unread: unreadTitles(),
                   log: !!document.querySelector('[role="log"]')});
             return;
           }
@@ -1279,6 +1294,11 @@ class CornerTable(Adw.Application):
         elif kind == "dom-ready":
             self._poll_note_ids(mid, payload.get("url"),
                                 payload.get("ids"))
+            st = self._poll_state(mid)
+            if st["unread"] is None \
+                    and isinstance(payload.get("unread"), list):
+                st["unread"] = [t for t in payload["unread"]
+                                if isinstance(t, str)]
             # One diagnostic line per baseline so a stale-selector
             # failure is visible in the log instead of silent forever.
             print(f"corner-table: DOM observer armed for {mid} "
@@ -1302,7 +1322,8 @@ class CornerTable(Adw.Application):
 
     def _poll_state(self, mid):
         return self._poll.setdefault(
-            mid, {"ids": [], "url": "", "inflight": False, "gen": 0})
+            mid, {"ids": [], "url": "", "inflight": False, "gen": 0,
+                  "unread": None})
 
     def _poll_note_ids(self, mid, url, ids, append=False):
         """Record last-known assistant ids for a pane. Only ever
@@ -1481,6 +1502,22 @@ class CornerTable(Adw.Application):
                 return self._poll_finish(mid, "rebaselined discontinuity")
             new = poll_new_ids(before, after)
             self._poll_note_ids(mid, after_url, after)
+            unread_after = snap.get("unread")
+            new_unread = []
+            if isinstance(unread_after, list):
+                unread_after = [t for t in unread_after
+                                if isinstance(t, str)]
+                if st["unread"] is not None:
+                    new_unread = [t for t in unread_after
+                                  if t not in st["unread"]]
+                st["unread"] = unread_after
+            if new_unread and not new:
+                print(f"corner-table: poll-unread {mid} "
+                      f"{new_unread!r}", file=sys.stderr)
+                self.on_attention_event(mid, new_unread[0],
+                                        "Unread updates")
+                return self._poll_finish(
+                    mid, f"unread={len(new_unread)}")
             if not new:
                 return self._poll_finish(mid, "unchanged")
             # Fire before finishing so the attention line precedes
