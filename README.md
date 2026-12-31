@@ -1,9 +1,12 @@
-# Hogwarts 🪄 — one app for all of Balraj's Muses
+# Corner Table ☕ — one app for all of Balraj's Muses
 
-Personal app, preserved on GitHub (no AUR). One GTK4/libadwaita window, sidebar of Muses,
+Personal app, preserved on GitHub (no AUR). Renamed from Hogwarts
+2026-12-31 when the team rebranded as The Corner Table (Clara Oswald,
+Maya Brooks, Sofia Vance); internal per-Muse session ids are unchanged
+so existing sign-ins carry over. One GTK4/libadwaita window, sidebar of Muses,
 each a WebKitGTK 6.0 webview with its own NetworkSession
-(cookies/storage in `~/.local/share/hogwarts/<id>/`, cache in
-`~/.cache/hogwarts/<id>/`), so each stays signed into its own
+(cookies/storage in `~/.local/share/corner-table/<id>/`, cache in
+`~/.cache/corner-table/<id>/`), so each stays signed into its own
 muse.ai account. All panes preload staggered at startup so
 switching is instant, and stay alive after.
 
@@ -22,23 +25,23 @@ switching is instant, and stay alive after.
   fixed that but ghosted on hover, hence opaque stacking (same day).
   Collapse with the ⇤ button or Ctrl+B; Muses stay one click away on
   the rail. Collapsed state persists.
-- **Roster:** `~/.config/hogwarts/muses.json` (seeded with Dumbledore,
-  Hermoine, Ronald on first run). Fields: `id`, `name`, `role`,
+- **Roster:** `~/.config/corner-table/muses.json` (seeded with Clara Oswald,
+  Maya Brooks, Sofia Vance on first run). Fields: `id`, `name`, `role`,
   `emoji`, `avatar` (optional image path; emoji/initial fallback),
   `accent` (primary/secondary/tertiary),
-  `start_url`. Recruiting Harry = one entry + one sign-in.
+  `start_url`. Recruiting Ivy = one entry + one sign-in.
 - **State:** last Muse, window size, maximized, collapsed and theme remembered in
-  `~/.local/share/hogwarts/state.json`.
+  `~/.local/share/corner-table/state.json`.
 - **Keys:** Ctrl+1–9 switch (dynamic from roster), Ctrl+Tab /
   Ctrl+Shift+Tab cycle, Ctrl+B collapse sidebar.
-- **Mod+S** toggles the whole app via `hogwarts-toggle` and its own
-  named Umbriel scratchpad (`hogwarts`): focused hides, hidden shows,
+- **Mod+S** toggles the whole app via `corner-table-toggle` and its own
+  named Umbriel scratchpad (`corner-table`): focused hides, hidden shows,
   unfocused summons, absent launches. The individual Muse webapps,
   their scratchpads and Mod+H override were removed 2026-12-27 at
   Balraj's word (Mod+H restored to the general scratchpad toggle).
 
 - **Notifications + badges (Phase 2):** one coalesced desktop
-  notification per Muse (clicking it presents Hogwarts and switches
+  notification per Muse (clicking it presents Corner Table and switches
   to that Muse) plus an attention badge (count pill on the avatar,
   accent border) on their sidebar card — visible in the collapsed
   rail too, cleared on switch. No popup/badge if you're already
@@ -64,18 +67,18 @@ switching is instant, and stay alive after.
   message ids — detection is instant when the connection is awake,
   up to ~90s when asleep. Side-chat arrivals while the main chat is
   open in a pane don't badge.
-- **Downloads/uploads:** downloads save to `~/Downloads/muse-hogwarts/`
+- **Downloads/uploads:** downloads save to `~/Downloads/muse-corner-table/`
   (created on demand, collision-safe ` (1)` names, "Download saved"
   notification; no save dialog). Uploads use the standard file
   chooser. Both live-tested 2026-12-28.
 
 ## Run / build
-- `hogwarts` (launcher in ~/.local/bin), the "Hogwarts" desktop entry,
+- `corner-table` (launcher in ~/.local/bin), the "Corner Table" desktop entry,
   or Mod+S.
 - Arch package: `makepkg` in this repo builds
-  `hogwarts-0.1.0-1-any.pkg.tar.zst` (depends: python, python-gobject,
+  `corner-table-0.1.0-1-any.pkg.tar.zst` (depends: python, python-gobject,
   gtk4, libadwaita, webkitgtk-6.0); install with
-  `sudo pacman -U hogwarts-0.1.0-1-any.pkg.tar.zst` if wanted.
+  `sudo pacman -U corner-table-0.1.0-1-any.pkg.tar.zst` if wanted.
   Not on AUR — personal app, GitHub is preservation only.
 
 ## Notes

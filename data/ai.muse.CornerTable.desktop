@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Hogwarts
+Name=Corner Table
 Comment=One window for all of Balraj's Muses
-Exec=hogwarts
-Icon=ai.muse.Hogwarts
+Exec=corner-table
+Icon=ai.muse.CornerTable
 Terminal=false
 Categories=Network;Chat;
-StartupWMClass=ai.muse.Hogwarts
+StartupWMClass=ai.muse.CornerTable

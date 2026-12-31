@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Hogwarts — one window for all of Balraj's Muses.
+"""Corner Table — one window for all of Balraj's Muses.
 
 Phase 1: live matugen theming (RyoPulse-inspired sidebar; pink is a
 manual-only option, system/matugen is the default), config-driven
-roster (~/.config/hogwarts/muses.json), collapsible sidebar
-(Ctrl+B), window-state memory, Mod+S toggle (hogwarts-toggle + its
+roster (~/.config/corner-table/muses.json), collapsible sidebar
+(Ctrl+B), window-state memory, Mod+S toggle (corner-table-toggle + its
 own Umbriel scratchpad). Phase 2: web notifications forwarded to the
 desktop (coalesced per Muse, click opens that Muse) + attention
 badge on the sidebar card, cleared on switch. Phase 2b: DOM
@@ -21,27 +21,27 @@ import json, os, sys, time
 # Ghosting fix 2026-12-28 is opaque PaneStack stacking (no
 # transparency compositing). DMABUF-disable was applied alongside
 # but made the app feel slow (software compositing, 3 mapped
-# panes), so it is opt-in only now: HOGWARTS_DISABLE_DMABUF=1.
+# panes), so it is opt-in only now: CORNER_TABLE_DISABLE_DMABUF=1.
 # If ghosting returns, re-enable via that env var.
-if os.environ.get("HOGWARTS_DISABLE_DMABUF") == "1":
+if os.environ.get("CORNER_TABLE_DISABLE_DMABUF") == "1":
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
 from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
 
-APP_ID = "ai.muse.Hogwarts"
+APP_ID = "ai.muse.CornerTable"
 HOME = os.path.expanduser("~")
-DATA = os.path.join(GLib.get_user_data_dir(), "hogwarts")
-CACHE = os.path.join(GLib.get_user_cache_dir(), "hogwarts")
+DATA = os.path.join(GLib.get_user_data_dir(), "corner-table")
+CACHE = os.path.join(GLib.get_user_cache_dir(), "corner-table")
 STATE = os.path.join(DATA, "state.json")
-CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "hogwarts")
+CONFIG_DIR = os.path.join(GLib.get_user_config_dir(), "corner-table")
 ROSTER_FILE = os.path.join(CONFIG_DIR, "muses.json")
 COLORS_JSON = os.path.join(HOME, ".cache", "ryoku", "colors.json")
 
-DOWNLOAD_DIR = os.path.join(HOME, "Downloads", "muse-hogwarts")
+DOWNLOAD_DIR = os.path.join(HOME, "Downloads", "muse-corner-table")
 
 def download_destination(suggested, base=None):
-    """Final path for a download: ~/Downloads/muse-hogwarts/<name>,
+    """Final path for a download: ~/Downloads/muse-corner-table/<name>,
     dir created on demand, suggested name sanitised to a bare
     filename (no traversal), collisions get " (1)", " (2)", ...
     before the extension instead of overwriting."""
@@ -63,17 +63,17 @@ SIDEBAR_COLLAPSED = 60
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/131.0.0.0 Safari/537.36")
 
-# Seeded to ~/.config/hogwarts/muses.json on first run; after that the
+# Seeded to ~/.config/corner-table/muses.json on first run; after that the
 # file is the roster. Recruiting = one entry there + one sign-in.
 # "avatar" is an optional image path (decision still open; emoji/initial
 # is the fallback), "accent" is primary/secondary/tertiary (per-Muse
 # identity colour from the palette), "start_url" defaults to muse.ai.
 DEFAULT_MUSES = [
-    {"id": "dumbledore", "name": "Dumbledore", "role": "Coordinator",
-     "emoji": "🧙", "avatar": "", "accent": "primary", "start_url": "https://muse.ai"},
-    {"id": "hermoine", "name": "Hermoine", "role": "Knowledge · reading",
-     "emoji": "📚", "avatar": "", "accent": "tertiary", "start_url": "https://muse.ai"},
-    {"id": "ronald", "name": "Ronald", "role": "Life ops",
+    {"id": "dumbledore", "name": "Clara Oswald", "role": "Coordinator",
+     "emoji": "☕", "avatar": "", "accent": "primary", "start_url": "https://muse.ai"},
+    {"id": "hermoine", "name": "Maya Brooks", "role": "Knowledge · reading",
+     "emoji": "🌿", "avatar": "", "accent": "tertiary", "start_url": "https://muse.ai"},
+    {"id": "ronald", "name": "Sofia Vance", "role": "Life ops",
      "emoji": "🧡", "avatar": "", "accent": "secondary", "start_url": "https://muse.ai"},
 ]
 
@@ -171,71 +171,71 @@ def css_for(p):
     accents = ""
     for name in ("primary", "secondary", "tertiary"):
         accents += f"""
-    .hogwarts-accent-{name}.selected {{ border-color: {p[name]}; }}
-    .hogwarts-accent-{name}.selected .hogwarts-avatar {{
+    .corner-table-accent-{name}.selected {{ border-color: {p[name]}; }}
+    .corner-table-accent-{name}.selected .corner-table-avatar {{
         background: {p[name + 'Container']}; border-color: {p[name]}; }}
-    .hogwarts-accent-{name}.selected .hogwarts-key {{ color: {p[name]}; }}
-    .hogwarts-accent-{name}:hover {{ border-color: {p[name]}; }}
-    .hogwarts-accent-{name}.attention {{ border-color: {p[name]}; }}
-    .hogwarts-accent-{name} .hogwarts-badge {{
+    .corner-table-accent-{name}.selected .corner-table-key {{ color: {p[name]}; }}
+    .corner-table-accent-{name}:hover {{ border-color: {p[name]}; }}
+    .corner-table-accent-{name}.attention {{ border-color: {p[name]}; }}
+    .corner-table-accent-{name} .corner-table-badge {{
         background: {p[name]}; color: {p['on' + name.capitalize()]}; }}
     """
     return f"""
     window, label, button {{ font-family: Geologica, sans-serif; }}
-    .hogwarts-window {{ background: {p['background']}; color: {p['onSurface']}; }}
-    .hogwarts-sidebar {{ background: {p['background']};
+    .corner-table-window {{ background: {p['background']}; color: {p['onSurface']}; }}
+    .corner-table-sidebar {{ background: {p['background']};
         border-right: 1px solid {p['outlineVariant']}; padding: 14px 8px; }}
-    .hogwarts-sidebar.collapsed {{ padding: 14px 8px; }}
-    .hogwarts-title {{ font-size: 12pt; font-weight: 700; letter-spacing: 1px;
+    .corner-table-sidebar.collapsed {{ padding: 14px 8px; }}
+    .corner-table-title {{ font-size: 12pt; font-weight: 700; letter-spacing: 1px;
         color: {p['onSurface']}; }}
-    .hogwarts-title-mark {{ color: {p['primary']}; font-weight: 700;
+    .corner-table-title-mark {{ color: {p['primary']}; font-weight: 700;
         font-size: 13pt; }}
-    .hogwarts-subtitle {{ font-size: 8.5pt; color: {p['onSurfaceVariant']}; }}
-    .hogwarts-section {{ font-family: monospace; font-size: 8pt;
+    .corner-table-subtitle {{ font-size: 8.5pt; color: {p['onSurfaceVariant']}; }}
+    .corner-table-section {{ font-family: monospace; font-size: 8pt;
         letter-spacing: 2px; color: {p['outline']}; margin-top: 16px; }}
-    .hogwarts-section-num {{ color: {p['primary']}; }}
-    .hogwarts-rule {{ background: {p['outlineVariant']}; min-height: 1px;
+    .corner-table-section-num {{ color: {p['primary']}; }}
+    .corner-table-rule {{ background: {p['outlineVariant']}; min-height: 1px;
         margin: 6px 0 10px 0; }}
-    .hogwarts-muse {{ background: {p['surfaceContainerLow']};
+    .corner-table-muse {{ background: {p['surfaceContainerLow']};
         border: 1px solid {p['outlineVariant']}; box-shadow: none;
         border-radius: 14px; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
-    .hogwarts-muse:hover {{ background: {p['surfaceContainer']};
+    .corner-table-muse:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
-    .hogwarts-muse.selected {{ background: {p['surfaceContainerHigh']};
+    .corner-table-muse.selected {{ background: {p['surfaceContainerHigh']};
         color: {p['onSurface']}; }}
-    .hogwarts-sidebar.collapsed .hogwarts-muse {{ padding: 6px 4px; }}
-    .hogwarts-sidebar.collapsed .hogwarts-card {{ padding: 6px; }}
-    .hogwarts-avatar {{ background: {p['surfaceContainerHighest']};
+    .corner-table-sidebar.collapsed .corner-table-muse {{ padding: 6px 4px; }}
+    .corner-table-sidebar.collapsed .corner-table-card {{ padding: 6px; }}
+    .corner-table-avatar {{ background: {p['surfaceContainerHighest']};
         border: 1px solid {p['outlineVariant']}; border-radius: 999px;
         min-width: 30px; min-height: 30px; font-size: 13pt; }}
-    .hogwarts-avatar-img {{ border-radius: 999px; }}
-    .hogwarts-name {{ font-size: 10.5pt; font-weight: 700; }}
-    .hogwarts-role {{ font-size: 8pt; color: {p['outline']}; }}
-    .hogwarts-muse.selected .hogwarts-role {{ color: {p['onSurfaceVariant']}; }}
-    .hogwarts-key {{ font-family: monospace; font-size: 7.5pt;
+    .corner-table-avatar-img {{ border-radius: 999px; }}
+    .corner-table-name {{ font-size: 10.5pt; font-weight: 700; }}
+    .corner-table-role {{ font-size: 8pt; color: {p['outline']}; }}
+    .corner-table-muse.selected .corner-table-role {{ color: {p['onSurfaceVariant']}; }}
+    .corner-table-key {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
-    .hogwarts-badge {{ border-radius: 999px; min-width: 16px;
+    .corner-table-badge {{ border-radius: 999px; min-width: 16px;
         min-height: 16px; padding: 0 4px; font-size: 7.5pt;
         font-weight: 700; }}
-    .hogwarts-card {{ background: {p['surfaceContainerLow']};
+    .corner-table-card {{ background: {p['surfaceContainerLow']};
         border: 1px solid {p['outlineVariant']}; border-radius: 14px;
         padding: 10px; }}
-    .hogwarts-card:hover {{ border-color: {p['primary']}; }}
-    .hogwarts-profile-name {{ font-size: 9.5pt; font-weight: 700;
+    .corner-table-card:hover {{ border-color: {p['primary']}; }}
+    .corner-table-profile-name {{ font-size: 9.5pt; font-weight: 700;
         color: {p['onSurface']}; }}
-    .hogwarts-profile-sub {{ font-size: 8.5pt; color: {p['primary']}; }}
-    .hogwarts-avatar-small {{ background: {p['primaryContainer']};
+    .corner-table-profile-sub {{ font-size: 8.5pt; color: {p['primary']}; }}
+    .corner-table-avatar-small {{ background: {p['primaryContainer']};
         color: {p['onPrimaryContainer']}; border-radius: 999px;
         font-size: 10pt; font-weight: 700; min-width: 28px; min-height: 28px; }}
-    .hogwarts-tool {{ background: transparent; border: 1px solid transparent;
+    .corner-table-tool {{ background: transparent; border: 1px solid transparent;
         box-shadow: none; border-radius: 8px; padding: 5px 7px;
         color: {p['onSurfaceVariant']}; font-size: 10pt; }}
-    .hogwarts-tool:hover {{ background: {p['surfaceContainerLow']};
+    .corner-table-tool:hover {{ background: {p['surfaceContainerLow']};
         border-color: {p['outlineVariant']}; color: {p['onSurface']}; }}
-    .hogwarts-tool.active {{ color: {p['primary']};
+    .corner-table-tool.active {{ color: {p['primary']};
         border-color: {p['primary']}; }}
-    .hogwarts-hint {{ font-family: monospace; font-size: 7.5pt;
+    .corner-table-hint {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
     {accents}
     """.encode()
@@ -280,7 +280,7 @@ TRACKING_SUFFIXES = ("fbthirdpartypixel.com", "connect.facebook.net",
                      "doubleclick.net", "googlesyndication.com",
                      "google-analytics.com", "googletagmanager.com")
 
-# Hosts where Hogwarts proactively grants web-notification permission
+# Hosts where Corner Table proactively grants web-notification permission
 # (see _on_load_changed). Only muse.ai itself, not auth providers.
 NOTIFICATION_GRANT_HOSTS = ("muse.ai",)
 
@@ -321,7 +321,7 @@ def decide_navigation(uri, link_clicked, user_gesture):
 # title or favicon (observed titles are chat titles like "Chat — <name>"),
 # so there is deliberately NO title-based badging: ordinary title changes
 # must never badge. Web notifications alone proved inert live
-# (2026-12-27: two proactive Hermoine messages landed, no badge/popup —
+# (2026-12-27: two proactive Maya messages landed, no badge/popup —
 # muse.ai does not fire the Notification API for them in a webview), so
 # the real trigger is DOM observation (DOM_OBSERVER_JS below): muse.ai
 # marks transcript messages as [data-message-item][data-message-id]
@@ -468,20 +468,20 @@ POLL_SNAPSHOT_JS = r"""
 # end; survives SPA navigation, re-injected on full reloads — chosen
 # over evaluate_javascript-on-load-finished, which would need manual
 # re-arming and races the SPA). Posts JSON strings to the
-# "hogwartsAttention" script message handler. Everything is wrapped in
+# "cornerTableAttention" script message handler. Everything is wrapped in
 # try/catch: a muse.ai markup change must fail silently (badges stop,
 # pane unaffected), never spam. __ALLOW_ANY_HOST__ is only true under
-# HOGWARTS_DOM_OBSERVER_ANY_HOST=1 for the isolated fake-page tests.
+# CORNER_TABLE_DOM_OBSERVER_ANY_HOST=1 for the isolated fake-page tests.
 DOM_OBSERVER_JS = r"""
 (function () {
   try {
-    if (window.__hogwartsObserver) return;
-    window.__hogwartsObserver = true;
+    if (window.__cornerTableObserver) return;
+    window.__cornerTableObserver = true;
     var ALLOW_ANY = __ALLOW_ANY_HOST__;
     if (!ALLOW_ANY && !/(^|\.)muse\.ai$/.test(location.hostname)) return;
     function post(o) {
       try {
-        window.webkit.messageHandlers.hogwartsAttention
+        window.webkit.messageHandlers.cornerTableAttention
           .postMessage(JSON.stringify(o));
       } catch (e) {}
     }
@@ -712,7 +712,7 @@ class PaneStack(Gtk.Widget):
         Gtk.Widget.do_dispose(self)
 
 
-class Hogwarts(Adw.Application):
+class CornerTable(Adw.Application):
     def __init__(self):
         # Unique app: a second launch presents the existing window
         # instead of spawning a duplicate sharing the cookie jars.
@@ -776,8 +776,8 @@ class Hogwarts(Adw.Application):
         open_muse.connect("activate", self._on_open_muse)
         self.add_action(open_muse)
         self.theme = ThemeWatcher(self.theme_mode)
-        self.win = Adw.ApplicationWindow(application=self, title="Hogwarts")
-        self.win.add_css_class("hogwarts-window")
+        self.win = Adw.ApplicationWindow(application=self, title="Corner Table")
+        self.win.add_css_class("corner-table-window")
         self.win.set_default_size(int(self.state.get("width") or 1280),
                                   int(self.state.get("height") or 820))
         if self.state.get("maximized"):
@@ -796,18 +796,18 @@ class Hogwarts(Adw.Application):
         self.sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         self.sidebar.set_hexpand(False)
         self.sidebar.set_vexpand(True)
-        self.sidebar.add_css_class("hogwarts-sidebar")
+        self.sidebar.add_css_class("corner-table-sidebar")
         self._collapsible = []  # widgets hidden in rail mode
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=7)
-        mark = Gtk.Label(label="🪄"); mark.add_css_class("hogwarts-title-mark")
-        mark.set_tooltip_text("Hogwarts — Balraj + Hogwarts")
+        mark = Gtk.Label(label="☕"); mark.add_css_class("corner-table-title-mark")
+        mark.set_tooltip_text("Corner Table — Balraj + Corner Table")
         header.append(mark)
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        title = Gtk.Label(label="HOGWARTS", xalign=0)
-        title.add_css_class("hogwarts-title")
-        subtitle = Gtk.Label(label="Balraj + Hogwarts", xalign=0)
-        subtitle.add_css_class("hogwarts-subtitle"); subtitle.set_ellipsize(3)
+        title = Gtk.Label(label="CORNER TABLE", xalign=0)
+        title.add_css_class("corner-table-title")
+        subtitle = Gtk.Label(label="Balraj + Corner Table", xalign=0)
+        subtitle.add_css_class("corner-table-subtitle"); subtitle.set_ellipsize(3)
         title_box.append(title); title_box.append(subtitle)
         header.append(title_box)
         self._collapsible.append(title_box)
@@ -815,10 +815,10 @@ class Hogwarts(Adw.Application):
 
         section = Gtk.Label(xalign=0)
         section.set_markup('<span>01</span> · STAFF')
-        section.add_css_class("hogwarts-section")
+        section.add_css_class("corner-table-section")
         self.sidebar.append(section)
         self._collapsible.append(section)
-        rule = Gtk.Box(); rule.add_css_class("hogwarts-rule")
+        rule = Gtk.Box(); rule.add_css_class("corner-table-rule")
         self.sidebar.append(rule)
         self._collapsible.append(rule)
 
@@ -833,7 +833,7 @@ class Hogwarts(Adw.Application):
             overlay = Gtk.Overlay()
             overlay.set_child(avatar)
             badge = Gtk.Label(label="")
-            badge.add_css_class("hogwarts-badge")
+            badge.add_css_class("corner-table-badge")
             badge.set_halign(Gtk.Align.END)
             badge.set_valign(Gtk.Align.START)
             badge.set_visible(False)
@@ -843,25 +843,25 @@ class Hogwarts(Adw.Application):
             vb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             vb.set_hexpand(True)
             n = Gtk.Label(label=m["name"], xalign=0)
-            n.add_css_class("hogwarts-name")
+            n.add_css_class("corner-table-name")
             n.set_ellipsize(3)  # Pango.EllipsizeMode.END
             vb.append(n)
             if m["role"]:
                 r = Gtk.Label(label=m["role"], xalign=0)
-                r.add_css_class("hogwarts-role")
+                r.add_css_class("corner-table-role")
                 r.set_ellipsize(3)
                 vb.append(r)
             box.append(vb)
             self._collapsible.append(vb)
             if i < 9:
                 key = Gtk.Label(label=f"^{i + 1}")
-                key.add_css_class("hogwarts-key")
+                key.add_css_class("corner-table-key")
                 key.set_valign(Gtk.Align.CENTER)
                 box.append(key)
                 self._collapsible.append(key)
             b.set_child(box)
-            b.add_css_class("hogwarts-muse")
-            b.add_css_class(f"hogwarts-accent-{m['accent']}")
+            b.add_css_class("corner-table-muse")
+            b.add_css_class(f"corner-table-accent-{m['accent']}")
             tip = m["name"] + (f" — {m['role']}" if m["role"] else "")
             if i < 9:
                 tip += f"  (Ctrl+{i + 1})"
@@ -875,17 +875,17 @@ class Hogwarts(Adw.Application):
 
         # RyoPulse-style profile card + tools (collapse / pink theme).
         card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        card.add_css_class("hogwarts-card")
+        card.add_css_class("corner-table-card")
         heart = Gtk.Label(label="♥")
-        heart.add_css_class("hogwarts-avatar-small")
+        heart.add_css_class("corner-table-avatar-small")
         heart.set_valign(Gtk.Align.CENTER)
         card.append(heart)
         names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         names.set_hexpand(True)
         pname = Gtk.Label(label="Staff room", xalign=0)
-        pname.add_css_class("hogwarts-profile-name"); pname.set_ellipsize(3)
+        pname.add_css_class("corner-table-profile-name"); pname.set_ellipsize(3)
         psub = Gtk.Label(label="● Mod+S toggle", xalign=0)
-        psub.add_css_class("hogwarts-profile-sub"); psub.set_ellipsize(3)
+        psub.add_css_class("corner-table-profile-sub"); psub.set_ellipsize(3)
         names.append(pname); names.append(psub)
         card.append(names)
         self._collapsible.append(names)
@@ -895,13 +895,13 @@ class Hogwarts(Adw.Application):
         self.tools = tools
         tools.set_halign(Gtk.Align.CENTER)
         self.collapse_btn = Gtk.Button(label="⇤")
-        self.collapse_btn.add_css_class("hogwarts-tool")
+        self.collapse_btn.add_css_class("corner-table-tool")
         self.collapse_btn.set_tooltip_text("Collapse sidebar (Ctrl+B)")
         self.collapse_btn.connect("clicked",
                                   lambda *_: self.set_collapsed(not self.collapsed))
         tools.append(self.collapse_btn)
         self.theme_btn = Gtk.Button(label="♥")
-        self.theme_btn.add_css_class("hogwarts-tool")
+        self.theme_btn.add_css_class("corner-table-tool")
         self.theme_btn.set_tooltip_text(
             "Pink theme (manual; system/matugen is the default)")
         self.theme_btn.connect("clicked", lambda *_: self.toggle_theme())
@@ -913,7 +913,7 @@ class Hogwarts(Adw.Application):
                      "Ctrl+B sidebar · Mod+S"
                      if last_key > 1 else "Ctrl+B sidebar · Mod+S")
         hint = Gtk.Label(label=hint_text, xalign=0)
-        hint.add_css_class("hogwarts-hint"); hint.set_ellipsize(3)
+        hint.add_css_class("corner-table-hint"); hint.set_ellipsize(3)
         hint.set_margin_top(8)
         self.sidebar.append(hint)
         self._collapsible.append(hint)
@@ -997,10 +997,10 @@ class Hogwarts(Adw.Application):
         if m["avatar"] and os.path.isfile(m["avatar"]):
             img = Gtk.Image.new_from_file(m["avatar"])
             img.set_pixel_size(30)
-            img.add_css_class("hogwarts-avatar-img")
+            img.add_css_class("corner-table-avatar-img")
             return img
         label = Gtk.Label(label=m["emoji"] or m["name"][:1].upper())
-        label.add_css_class("hogwarts-avatar")
+        label.add_css_class("corner-table-avatar")
         label.set_valign(Gtk.Align.CENTER)
         return label
 
@@ -1017,8 +1017,8 @@ class Hogwarts(Adw.Application):
         cookies.set_accept_policy(WebKit.CookieAcceptPolicy.ALWAYS)
         cookies.set_persistent_storage(os.path.join(data, "cookies.sqlite"),
                                        WebKit.CookiePersistentStorage.SQLITE)
-        if not getattr(session, "_hogwarts_download_hooked", False):
-            session._hogwarts_download_hooked = True
+        if not getattr(session, "_corner_table_download_hooked", False):
+            session._corner_table_download_hooked = True
             session.connect("download-started", self.on_download)
         view = WebKit.WebView(network_session=session)
         s = view.get_settings()
@@ -1040,11 +1040,11 @@ class Hogwarts(Adw.Application):
         # view's own content manager; the script self-limits to
         # muse.ai hosts and fails silently on markup changes.
         ucm = view.get_user_content_manager()
-        ucm.register_script_message_handler("hogwartsAttention", None)
-        ucm.connect("script-message-received::hogwartsAttention",
+        ucm.register_script_message_handler("cornerTableAttention", None)
+        ucm.connect("script-message-received::cornerTableAttention",
                     lambda _ucm, value, mid=m["id"]:
                     self._on_dom_message(mid, value))
-        allow_any = os.environ.get("HOGWARTS_DOM_OBSERVER_ANY_HOST") == "1"
+        allow_any = os.environ.get("CORNER_TABLE_DOM_OBSERVER_ANY_HOST") == "1"
         ucm.add_script(WebKit.UserScript.new(
             DOM_OBSERVER_JS.replace("__ALLOW_ANY_HOST__",
                                     "true" if allow_any else "false"),
@@ -1112,7 +1112,7 @@ class Hogwarts(Adw.Application):
             try:
                 path = download_destination(suggested)
             except OSError as e:
-                print(f"hogwarts: download dest failed: {e}",
+                print(f"corner-table: download dest failed: {e}",
                       file=sys.stderr)
                 path = os.path.join(HOME, "Downloads",
                                     os.path.basename(suggested or "download"))
@@ -1120,16 +1120,16 @@ class Hogwarts(Adw.Application):
             dl.set_destination(path)
         def finished(dl):
             path = state.get("path", "?")
-            print(f"hogwarts: download saved {path}", file=sys.stderr)
+            print(f"corner-table: download saved {path}", file=sys.stderr)
             self._download_seq = getattr(self, "_download_seq", 0) + 1
             notif = Gio.Notification.new("Download saved")
             notif.set_body(
-                f"Saved to muse-hogwarts/{os.path.basename(path)}")
+                f"Saved to muse-corner-table/{os.path.basename(path)}")
             notif.set_icon(Gio.ThemedIcon.new(APP_ID))
             self.send_notification(
-                f"hogwarts-download-{self._download_seq}", notif)
+                f"corner-table-download-{self._download_seq}", notif)
         def failed(dl, error):
-            print(f"hogwarts: download failed {state.get('path', '?')}: "
+            print(f"corner-table: download failed {state.get('path', '?')}: "
                   f"{error.message}", file=sys.stderr)
         download.connect("decide-destination", dest)
         download.connect("finished", finished)
@@ -1150,12 +1150,12 @@ class Hogwarts(Adw.Application):
         # for muse.ai pages only.
         if event != WebKit.LoadEvent.FINISHED:
             return
-        if getattr(view, "_hogwarts_notif_granted", False):
+        if getattr(view, "_corner_table_notif_granted", False):
             return
         if not _host_matches(host_of(view.get_uri() or ""),
                              NOTIFICATION_GRANT_HOSTS):
             return
-        view._hogwarts_notif_granted = True
+        view._corner_table_notif_granted = True
         view.evaluate_javascript(
             "if (window.Notification && Notification.permission === 'default')"
             " Notification.requestPermission();",
@@ -1168,7 +1168,7 @@ class Hogwarts(Adw.Application):
         active, mapped = self._window_state()
         badge, desktop = self.attention.notify(
             mid, self.current, active, mapped)
-        print(f"hogwarts: attention {mid} badge={badge} "
+        print(f"corner-table: attention {mid} badge={badge} "
               f"desktop={desktop} current={self.current}",
               file=sys.stderr)
         if badge:
@@ -1184,7 +1184,7 @@ class Hogwarts(Adw.Application):
             notif.set_default_action_and_target(
                 "app.open-muse", GLib.Variant("s", mid))
             # Stable id per Muse: repeats replace, never stack.
-            self.send_notification(f"hogwarts-{mid}", notif)
+            self.send_notification(f"corner-table-{mid}", notif)
 
     def on_web_notification(self, mid, web_notif):
         """Forward a muse.ai web notification. Always handled (True)
@@ -1217,7 +1217,7 @@ class Hogwarts(Adw.Application):
                                 payload.get("ids"))
             # One diagnostic line per baseline so a stale-selector
             # failure is visible in the log instead of silent forever.
-            print(f"hogwarts: DOM observer armed for {mid} "
+            print(f"corner-table: DOM observer armed for {mid} "
                   f"({payload.get('reason')}): "
                   f"{payload.get('assistant')} assistant / "
                   f"{payload.get('user')} user messages, "
@@ -1226,7 +1226,7 @@ class Hogwarts(Adw.Application):
                   f"url={payload.get('url')}",
                   file=sys.stderr)
             if not payload.get("assistant") and not payload.get("user"):
-                print(f"hogwarts: WARNING no message items matched for "
+                print(f"corner-table: WARNING no message items matched for "
                       f"{mid} — muse.ai markup may have changed; "
                       f"badges will not fire for this pane",
                       file=sys.stderr)
@@ -1263,9 +1263,9 @@ class Hogwarts(Adw.Application):
     def _poll_finish(self, mid, outcome):
         st = self._poll_state(mid)
         st["inflight"] = False
-        print(f"hogwarts: poll {mid} {outcome}", file=sys.stderr)
+        print(f"corner-table: poll {mid} {outcome}", file=sys.stderr)
         self._poll_schedule(mid, _poll_env_seconds(
-            "HOGWARTS_POLL_INTERVAL_SECONDS", POLL_INTERVAL_SECONDS))
+            "CORNER_TABLE_POLL_INTERVAL_SECONDS", POLL_INTERVAL_SECONDS))
 
     def _poll_snapshot(self, view, callback):
         """Async transcript snapshot; callback(dict) or callback(None)
@@ -1299,7 +1299,7 @@ class Hogwarts(Adw.Application):
             return self._poll_finish(mid, "skipped inflight")
         uri = view.get_uri() or ""
         allow_any = os.environ.get(
-            "HOGWARTS_DOM_OBSERVER_ANY_HOST") == "1"
+            "CORNER_TABLE_DOM_OBSERVER_ANY_HOST") == "1"
         if not uri.startswith("http") and not allow_any:
             return self._poll_finish(mid, "skipped no-uri")
         st["inflight"] = True
@@ -1376,9 +1376,9 @@ class Hogwarts(Adw.Application):
                 discard(replacement)
                 return self._poll_finish(mid, "skipped switched-to")
             if attempts > int(_poll_env_seconds(
-                    "HOGWARTS_POLL_SETTLE_ATTEMPTS", 25)):
+                    "CORNER_TABLE_POLL_SETTLE_ATTEMPTS", 25)):
                 # ~25s; back off to next interval, never loop hot.
-                print(f"hogwarts: poll {mid} settle diag "
+                print(f"corner-table: poll {mid} settle diag "
                       f"title={last_snap.get('title')!r} "
                       f"thread={last_snap.get('thread')!r} "
                       f"body={last_snap.get('body')!r} "
@@ -1471,10 +1471,10 @@ class Hogwarts(Adw.Application):
             # position so background reloads never bunch.
             index = [m["id"] for m in self.muses].index(mid)
             self._poll_schedule(mid, _poll_env_seconds(
-                "HOGWARTS_POLL_FIRST_DELAY_SECONDS",
+                "CORNER_TABLE_POLL_FIRST_DELAY_SECONDS",
                 POLL_FIRST_DELAY_SECONDS)
                 + index * _poll_env_seconds(
-                    "HOGWARTS_POLL_STAGGER_SECONDS",
+                    "CORNER_TABLE_POLL_STAGGER_SECONDS",
                     POLL_STAGGER_SECONDS))
         return self.views[mid]
 
@@ -1515,10 +1515,10 @@ class Hogwarts(Adw.Application):
         self.pane_overlay.raise_pane(self.views[mid])
         if self.attention.count(mid):
             self.attention.clear(mid); self._refresh_badge(mid)
-        self.withdraw_notification(f"hogwarts-{mid}")
+        self.withdraw_notification(f"corner-table-{mid}")
         for k, b in self.buttons.items():
             (b.add_css_class if k == mid else b.remove_css_class)("selected")
-        self.win.set_title(f"Hogwarts — {m['name']}")
+        self.win.set_title(f"Corner Table — {m['name']}")
         self.save_state()
         self.views[mid].grab_focus()
 
@@ -1536,4 +1536,4 @@ class Hogwarts(Adw.Application):
         return False
 
 if __name__ == "__main__":
-    sys.exit(Hogwarts().run(sys.argv))
+    sys.exit(CornerTable().run(sys.argv))
