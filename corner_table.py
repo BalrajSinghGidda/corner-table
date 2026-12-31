@@ -1032,9 +1032,14 @@ class CornerTable(Adw.Application):
         s = view.get_settings()
         s.set_user_agent(UA); s.set_enable_developer_extras(True)
         s.set_enable_media_stream(True); s.set_enable_webrtc(True)
-        # Calmer repaints for streaming text (see compositing note above).
-        s.set_enable_smooth_scrolling(False)
-        s.set_enable_2d_canvas_acceleration(False)
+        # Speed tune 2026-12-31: compositing-off fixed garbled words
+        # but streaming felt slow with calm-repaint settings, so
+        # smooth scrolling + canvas acceleration back on and hardware
+        # acceleration always (DMA-BUF renderer stays on).
+        s.set_enable_smooth_scrolling(True)
+        s.set_enable_2d_canvas_acceleration(True)
+        s.set_hardware_acceleration_policy(
+            WebKit.HardwareAccelerationPolicy.ALWAYS)
         s.set_javascript_can_access_clipboard(True)
         view.connect("decide-policy", self.on_policy)
         view.connect("permission-request", lambda v, req: (req.allow(), True)[1])
