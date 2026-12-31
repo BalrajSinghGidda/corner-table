@@ -63,7 +63,7 @@ elif os.environ.get("CORNER_TABLE_COMPOSITING") == "0" \
     os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
-from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk, Graphene
+from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
 
 APP_ID = "ai.muse.CornerTable"
 HOME = os.path.expanduser("~")
@@ -246,13 +246,13 @@ def css_for(p, style="tendril"):
     .corner-table-section-num {{ color: {p['primary']}; }}
     .corner-table-rule {{ background: {p['outlineVariant']}; min-height: 1px;
         margin: 6px 0 10px 0; }}
-    .corner-table-muse {{ background: transparent;
-        border: none; box-shadow: none;
-        border-radius: 0px; padding: 7px 8px; margin: 3px 0;
+    .corner-table-muse {{ background: {p['surfaceContainerLow']};
+        border: 1px solid {border}; box-shadow: none;
+        border-radius: {r_card}; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
-    .corner-table-muse:hover {{ background: transparent;
+    .corner-table-muse:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
-    .corner-table-muse.selected {{ background: transparent;
+    .corner-table-muse.selected {{ background: {p['surfaceContainerHigh']};
         color: {p['onSurface']}; }}
     .corner-table-sidebar.collapsed .corner-table-muse {{ padding: 6px 4px; }}
     .corner-table-sidebar.collapsed .corner-table-card {{ padding: 6px; }}
@@ -268,8 +268,8 @@ def css_for(p, style="tendril"):
     .corner-table-badge {{ border-radius: {r_avatar}; min-width: 16px;
         min-height: 16px; padding: 0 4px; font-size: 7.5pt;
         font-weight: 700; }}
-    .corner-table-card {{ background: transparent;
-        border: none; border-radius: 0px;
+    .corner-table-card {{ background: {p['surfaceContainerLow']};
+        border: 1px solid {border}; border-radius: {r_card};
         padding: 10px; }}
     .corner-table-card:hover {{ border-color: {p['primary']}; }}
     .corner-table-profile-name {{ font-size: 9.5pt; font-weight: 700;
@@ -293,19 +293,19 @@ def css_for(p, style="tendril"):
     .corner-table-close:hover {{ background: {p['surfaceContainerHigh']};
         color: {p['onSurface']}; }}
     .corner-table-add {{ background: transparent;
-        border: none; box-shadow: none;
-        border-radius: 0px; padding: 7px 8px; margin: 3px 0;
+        border: 1px dashed {border}; box-shadow: none;
+        border-radius: {r_card}; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
-    .corner-table-add:hover {{ background: transparent;
+    .corner-table-add:hover {{ background: {p['surfaceContainerLow']};
         color: {p['onSurface']}; }}
-    .corner-table-settings-entry {{ background: transparent;
-        border: none; box-shadow: none;
-        border-radius: 0px; padding: 8px; margin-top: 8px;
+    .corner-table-settings-entry {{ background: {p['surfaceContainerLow']};
+        border: 1px solid {border}; box-shadow: none;
+        border-radius: {r_card}; padding: 8px; margin-top: 8px;
         color: {p['onSurfaceVariant']}; }}
-    .corner-table-settings-entry:hover {{ background: transparent;
+    .corner-table-settings-entry:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
     .corner-table-settings-entry.selected {{
-        background: transparent; color: {p['onSurface']}; }}
+        background: {p['surfaceContainerHigh']}; color: {p['onSurface']}; }}
     .corner-table-settings-pane {{ background: {p['background']};
         font-family: {font}; }}
     .corner-table-settings-pane row, .corner-table-settings-pane button,
@@ -317,12 +317,6 @@ def css_for(p, style="tendril"):
         box-shadow: none; }}
     .corner-table-settings-pane .boxed-list > row {{
         background: transparent; border-radius: {r_card}; }}
-    .corner-table-settings-pane row {{ background: transparent;
-        border-radius: 0px; }}
-    .corner-table-group-title {{ font-size: 11pt; font-weight: 700;
-        color: {p['onSurface']}; margin: 18px 0 6px 2px; }}
-    .corner-table-group-desc {{ font-size: 9pt;
-        color: {p['onSurfaceVariant']}; margin: 0 0 6px 2px; }}
     /* Light-mode contrast (Balraj 2026-12-31): libadwaita dim labels
        washed out on the matugen light palette; pin text to palette
        onSurface / onSurfaceVariant at full opacity. */
@@ -805,54 +799,6 @@ FOCUS_SPOOF_JS = r"""
 """
 
 
-def _hex_rgba(value):
-    value = (value or "#000000").lstrip("#")
-    try:
-        return tuple(int(value[i:i+2], 16) / 255 for i in (0, 2, 4)) + (1.0,)
-    except Exception:
-        return (0, 0, 0, 1.0)
-
-
-class ChamferBox(Gtk.Box):
-    """Tendril cut corners, drawn with Cairo (RyoPulse ChamferBox
-    approach): GTK CSS cannot clip corners, so the panel background
-    is a chamfered polygon with highlighted cut edges. cut=0 is
-    lithic square. Children snapshot on top."""
-
-    def __init__(self, orientation=Gtk.Orientation.VERTICAL, spacing=0):
-        super().__init__(orientation=orientation, spacing=spacing)
-        self.cut = 14
-        self.fill = (0, 0, 0, 0)
-        self.border = (0, 0, 0, 0)
-        self.edge = None
-
-    def do_snapshot(self, snapshot):
-        w, h = self.get_width(), self.get_height()
-        if w > 0 and h > 0:
-            c = max(0, min(self.cut, w // 2, h // 2))
-            rect = Graphene.Rect().init(0, 0, w, h)
-            cr = snapshot.append_cairo(rect)
-            pts = [(c, 0), (w - c, 0), (w, c), (w, h - c),
-                   (w - c, h), (c, h), (0, h - c), (0, c)]
-            cr.move_to(*pts[0])
-            for pt in pts[1:]:
-                cr.line_to(*pt)
-            cr.close_path()
-            cr.set_source_rgba(*self.fill); cr.fill_preserve()
-            cr.set_source_rgba(*self.border); cr.set_line_width(1)
-            cr.stroke()
-            if c and self.edge:
-                # Highlighted cut edges (tendril signature).
-                cr.set_source_rgba(*self.edge); cr.set_line_width(1.5)
-                for a, b in ((pts[7], pts[0]), (pts[1], pts[2]),
-                             (pts[3], pts[4]), (pts[5], pts[6])):
-                    cr.move_to(*a); cr.line_to(*b); cr.stroke()
-        child = self.get_first_child()
-        while child is not None:
-            self.snapshot_child(child, snapshot)
-            child = child.get_next_sibling()
-
-
 class PaneStack(Gtk.Widget):
     """All Muse panes mapped full-size, stacked opaque.
 
@@ -924,7 +870,6 @@ class CornerTable(Adw.Application):
         super().__init__(application_id=APP_ID)
         self.views = {}; self.current = None; self._preload_queue = []
         self.showing_settings = False; self._settings_pane = None
-        self._chamfers = []
         self.attention = AttentionState(); self.badges = {}
         # Poll/reload safeguard state per Muse: last known assistant
         # ids + chat URL (in memory only), cycle generation (bumped
@@ -1057,16 +1002,14 @@ class CornerTable(Adw.Application):
         add_btn.add_css_class("corner-table-add")
         add_btn.set_tooltip_text("Add a Muse (new isolated session)")
         add_btn.connect("clicked", lambda *_: self.add_muse_dialog())
-        add_wrap = ChamferBox(); add_wrap.append(add_btn)
-        self._chamfer(add_wrap, fill=None, accent="primary")
-        self.sidebar.append(add_wrap)
+        self.sidebar.append(add_btn)
         self._add_btn = add_btn
 
         spacer = Gtk.Box(); spacer.set_vexpand(True)
         self.sidebar.append(spacer)
 
         # RyoPulse-style profile card + tools (collapse / pink theme).
-        card = ChamferBox(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         card.add_css_class("corner-table-card")
         heart = Gtk.Label(label="♥")
         heart.add_css_class("corner-table-avatar-small")
@@ -1081,7 +1024,6 @@ class CornerTable(Adw.Application):
         names.append(pname); names.append(psub)
         card.append(names)
         self._collapsible.append(names)
-        self._chamfer(card, accent="primary")
         self.sidebar.append(card)
 
         last_key = min(len(self.muses), 9)
@@ -1098,9 +1040,7 @@ class CornerTable(Adw.Application):
         self.settings_entry.set_tooltip_text("Settings (Ctrl+,)")
         self.settings_entry.connect("clicked",
                                     lambda *_: self.open_settings())
-        entry_wrap = ChamferBox(); entry_wrap.append(self.settings_entry)
-        self._chamfer(entry_wrap, accent="primary")
-        self.sidebar.append(entry_wrap)
+        self.sidebar.append(self.settings_entry)
 
         # Cap the sidebar allocation exactly: size_request is only a
         # minimum and content natural width would otherwise win.
@@ -1175,7 +1115,7 @@ class CornerTable(Adw.Application):
     def toggle_theme(self):
         self.theme_mode = "pink" if self.theme_mode == "system" else "system"
         self.theme.set_mode(self.theme_mode)
-        self._apply_theme_button(); self._apply_chamfers()
+        self._apply_theme_button()
         self.save_state()
 
     def _set_setting(self, key, value):
@@ -1190,60 +1130,7 @@ class CornerTable(Adw.Application):
                 self.attention.clear(mid)
                 self._refresh_badge(mid)
 
-    def _chamfer(self, box, fill="surfaceContainerLow",
-                 border=None, accent=None, muse_id=None):
-        entry = {"box": box, "fill": fill, "border": border,
-                 "accent": accent, "muse_id": muse_id, "hover": False}
-        self._chamfers.append(entry)
-        motion = Gtk.EventControllerMotion()
-        motion.connect("enter", lambda *_: (entry.update(hover=True),
-                                            self._apply_chamfers()))
-        motion.connect("leave", lambda *_: (entry.update(hover=False),
-                                            self._apply_chamfers()))
-        box.add_controller(motion)
-        self._apply_chamfers()
-        return box
-
-    def _apply_chamfers(self):
-        if not hasattr(self, "_chamfers"):
-            return
-        palette = load_palette(getattr(self, "theme_mode", "system"))
-        lithic = getattr(self, "style_mode", "tendril") == "lithic"
-        alive = []
-        for e in self._chamfers:
-            box = e["box"]
-            if box.get_parent() is None and box is not getattr(
-                    self, "_settings_pane", None):
-                # Keep unparented during construction; prune only
-                # boxes explicitly marked dead.
-                if e.get("dead"):
-                    continue
-            alive.append(e)
-            fill = e["fill"]
-            border = e["border"] or ("outline" if lithic
-                                     else "outlineVariant")
-            if e["muse_id"]:
-                if e["muse_id"] == self.current and not self.showing_settings:
-                    fill = "surfaceContainerHigh"
-                    border = e["accent"] or border
-                elif self.attention.count(e["muse_id"]):
-                    border = e["accent"] or border
-            if e["hover"] and e["accent"]:
-                border = e["accent"]
-                if fill == "surfaceContainerLow":
-                    fill = "surfaceContainer"
-            box.cut = 0 if lithic else 14
-            box.fill = _hex_rgba(palette.get(fill)) if fill else (0, 0, 0, 0)
-            box.border = _hex_rgba(palette.get(border))
-            box.edge = (_hex_rgba(palette.get(e["accent"] or "primary"))
-                        if not lithic else None)
-            box.queue_draw()
-        self._chamfers = alive
-
     def _build_muse_buttons(self):
-        for e in self._chamfers:
-            if e["muse_id"]:
-                e["dead"] = True
         child = self.muse_list.get_first_child()
         while child is not None:
             nxt = child.get_next_sibling()
@@ -1298,10 +1185,7 @@ class CornerTable(Adw.Application):
                 key.set_valign(Gtk.Align.CENTER)
                 key.set_visible(not self.collapsed)
                 box.append(key)
-            wrap = ChamferBox()
-            wrap.append(b)
-            self._chamfer(wrap, accent=m["accent"], muse_id=m["id"])
-            row.append(wrap)
+            row.append(b)
             self.muse_list.append(row)
             self._refresh_badge(m["id"])
 
@@ -1417,37 +1301,16 @@ class CornerTable(Adw.Application):
             rm.connect("clicked",
                        lambda _b, mid=m["id"]: self.remove_muse_dialog(mid))
             row.add_suffix(rm)
-            group.append(row); self._settings_roster_rows.append(row)
+            group.add(row); self._settings_roster_rows.append(row)
 
     def open_settings(self):
         # Settings is a pane like the Muse panes (Balraj 2026-12-31),
         # not a popup: it lives in the PaneStack and is raised on top.
         if self._settings_pane is None:
-            scroller = Gtk.ScrolledWindow()
-            scroller.set_policy(Gtk.PolicyType.NEVER,
-                                Gtk.PolicyType.AUTOMATIC)
-            page_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            page_box.set_margin_top(24); page_box.set_margin_bottom(24)
-            page_box.set_margin_start(36); page_box.set_margin_end(36)
-            scroller.set_child(page_box)
-            page = scroller
+            page = Adw.PreferencesPage(title="Settings", icon_name="⚙")
             page.add_css_class("corner-table-settings-pane")
-
-            def group(title, description=""):
-                outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-                t = Gtk.Label(label=title, xalign=0)
-                t.add_css_class("corner-table-group-title")
-                outer.append(t)
-                if description:
-                    d = Gtk.Label(label=description, xalign=0)
-                    d.add_css_class("corner-table-group-desc")
-                    d.set_wrap(True); outer.append(d)
-                panel = ChamferBox()
-                self._chamfer(panel, accent="primary")
-                outer.append(panel)
-                page_box.append(outer)
-                return panel
-            appearance = group("Appearance")
+            appearance = Adw.PreferencesGroup(title="Appearance")
+            page.add(appearance)
             theme_row = Adw.ComboRow(
                 title="Theme",
                 subtitle="System follows matugen; pink is manual")
@@ -1457,17 +1320,18 @@ class CornerTable(Adw.Application):
             theme_row.connect(
                 "notify::selected",
                 lambda row, _p: self._settings_theme(row.get_selected()))
-            appearance.append(theme_row)
+            appearance.add(theme_row)
             style_row = Adw.ComboRow(
                 title="Style",
-                subtitle="Tendril chamfered, or lithic square/mono (RyoPulse)")
+                subtitle="Tendril rounded, or lithic cut/mono (RyoPulse)")
             style_row.set_model(Gtk.StringList.new(["Tendril", "Lithic"]))
             style_row.set_selected(1 if self.style_mode == "lithic" else 0)
             style_row.connect(
                 "notify::selected",
                 lambda row, _p: self._settings_style(row.get_selected()))
-            appearance.append(style_row)
-            alerts = group("Alerts")
+            appearance.add(style_row)
+            alerts = Adw.PreferencesGroup(title="Alerts")
+            page.add(alerts)
             for key, title, subtitle in (
                     ("badges", "Sidebar badges",
                      "Count pill on a Muse's card"),
@@ -1478,9 +1342,11 @@ class CornerTable(Adw.Application):
                 row.connect("notify::active",
                             lambda r, _p, k=key:
                             self._set_setting(k, r.get_active()))
-                alerts.append(row)
-            rendering = group("Rendering",
-                              "Compositing and DMA-BUF apply on next launch")
+                alerts.add(row)
+            rendering = Adw.PreferencesGroup(
+                title="Rendering",
+                description="Compositing and DMA-BUF apply on next launch")
+            page.add(rendering)
             for key, title, subtitle in (
                     ("compositing", "WebKit compositing mode",
                      "Off fixes garbled streaming text (next launch)"),
@@ -1494,8 +1360,9 @@ class CornerTable(Adw.Application):
                 row.connect("notify::active",
                             lambda r, _p, k=key:
                             self._set_setting(k, r.get_active()))
-                rendering.append(row)
-            files = group("Files")
+                rendering.add(row)
+            files = Adw.PreferencesGroup(title="Files")
+            page.add(files)
             dl = Adw.ActionRow(title="Downloads folder",
                                subtitle=DOWNLOAD_DIR)
             open_btn = Gtk.Button(label="Open", valign=Gtk.Align.CENTER)
@@ -1503,10 +1370,12 @@ class CornerTable(Adw.Application):
                 "clicked",
                 lambda *_: Gio.AppInfo.launch_default_for_uri(
                     "file://" + DOWNLOAD_DIR, None))
-            dl.add_suffix(open_btn); files.append(dl)
-            roster = group("Staff",
-                           "Add or remove Muses; removing keeps the "
-                           "session data on disk")
+            dl.add_suffix(open_btn); files.add(dl)
+            roster = Adw.PreferencesGroup(
+                title="Staff",
+                description="Add or remove Muses; removing keeps the "
+                            "session data on disk")
+            page.add(roster)
             self._settings_roster_group = roster
             self._settings_roster_rows = []
             self._refresh_settings_roster()
@@ -1515,7 +1384,7 @@ class CornerTable(Adw.Application):
             add_btn = Gtk.Button(label="+ Add", valign=Gtk.Align.CENTER)
             add_btn.connect("clicked",
                             lambda *_: self.add_muse_dialog())
-            add_row.add_suffix(add_btn); roster.append(add_row)
+            add_row.add_suffix(add_btn); roster.add(add_row)
             self._settings_pane = page
             page.set_hexpand(True); page.set_vexpand(True)
             self.pane_overlay.add_pane(page)
@@ -1529,7 +1398,6 @@ class CornerTable(Adw.Application):
             b.remove_css_class("selected")
         self.settings_entry.add_css_class("selected")
         self.win.set_title("Corner Table — Settings")
-        self._apply_chamfers()
         print("corner-table: settings pane shown", file=sys.stderr)
 
     def _settings_style(self, selected):
@@ -1537,7 +1405,7 @@ class CornerTable(Adw.Application):
         if style != self.style_mode:
             self.style_mode = style
             self.theme.set_style(style)
-            self._apply_chamfers(); self.save_state()
+            self.save_state()
 
     def _settings_theme(self, selected):
         mode = "pink" if selected == 1 else "system"
@@ -2034,8 +1902,6 @@ class CornerTable(Adw.Application):
             self.win.present()
 
     def _refresh_badge(self, mid):
-        if hasattr(self, "_chamfers"):
-            self._apply_chamfers()
         count = self.attention.count(mid)
         badge = self.badges.get(mid)
         if badge is not None:
@@ -2123,7 +1989,6 @@ class CornerTable(Adw.Application):
         for k, b in self.buttons.items():
             (b.add_css_class if k == mid else b.remove_css_class)("selected")
         self.win.set_title(f"Corner Table — {m['name']}")
-        self._apply_chamfers()
         self.save_state()
         self.views[mid].grab_focus()
 
