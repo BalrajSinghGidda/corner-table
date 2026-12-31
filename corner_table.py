@@ -494,7 +494,7 @@ DOM_OBSERVER_JS = r"""
       } catch (e) {}
     }
     var seen = new Set(), armed = false, pending = null,
-        unreadSeen = null,
+        unreadSeen = null, unreadGraceUntil = 0,
         pendingTimer = null, lastId = null, lastUrl = location.href,
         baselineTimer = null;
     function items() {
@@ -536,6 +536,7 @@ DOM_OBSERVER_JS = r"""
             if (unreadSeen === null) {
               var ut = unreadTitles();
               if (ut !== null) unreadSeen = new Set(ut);
+              unreadGraceUntil = Date.now() + 20000;
             }
             var it = items();
             post({type: 'dom-ready', reason: reason, url: location.href,
@@ -608,7 +609,9 @@ DOM_OBSERVER_JS = r"""
       try {
         var titles = unreadTitles();
         if (titles === null) return;
-        if (unreadSeen === null) {  // first arm: baseline, no alert
+        if (unreadSeen === null || Date.now() < unreadGraceUntil) {
+          // Baseline + grace: unread rows can render after the
+          // transcript baseline; pre-existing unread never alerts.
           unreadSeen = new Set(titles); return;
         }
         titles.forEach(function (title) {
