@@ -261,7 +261,7 @@ def css_for(p, style="tendril"):
         min-width: 30px; min-height: 30px; font-size: 13pt; }}
     .corner-table-avatar-img {{ border-radius: {r_avatar}; }}
     .corner-table-name {{ font-size: 10.5pt; font-weight: 700; }}
-    .corner-table-role {{ font-size: 8pt; color: {p['outline']}; }}
+    .corner-table-role {{ font-size: 8pt; color: {p['onSurfaceVariant']}; }}
     .corner-table-muse.selected .corner-table-role {{ color: {p['onSurfaceVariant']}; }}
     .corner-table-key {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
@@ -286,7 +286,7 @@ def css_for(p, style="tendril"):
     .corner-table-tool.active {{ color: {p['primary']};
         border-color: {p['primary']}; }}
     .corner-table-hint {{ font-family: monospace; font-size: 7.5pt;
-        color: {p['outline']}; }}
+        color: {p['onSurfaceVariant']}; }}
     .corner-table-close {{ background: transparent; border: none;
         box-shadow: none; border-radius: {r_avatar}; padding: 2px 6px;
         color: {p['outline']}; font-size: 9pt; }}
@@ -317,6 +317,19 @@ def css_for(p, style="tendril"):
         box-shadow: none; }}
     .corner-table-settings-pane .boxed-list > row {{
         background: transparent; border-radius: {r_card}; }}
+    /* Light-mode contrast (Balraj 2026-12-31): libadwaita dim labels
+       washed out on the matugen light palette; pin text to palette
+       onSurface / onSurfaceVariant at full opacity. */
+    .corner-table-settings-pane label {{ color: {p['onSurface']}; }}
+    .corner-table-settings-pane .dim-label,
+    .corner-table-settings-pane .subtitle,
+    .corner-table-settings-pane .description {{
+        color: {p['onSurfaceVariant']}; opacity: 1; }}
+    .corner-table-settings-pane row label.title {{
+        color: {p['onSurface']}; }}
+    .corner-table-settings-pane button label,
+    .corner-table-settings-pane combobox label {{
+        color: {p['onSurface']}; }}
     {accents}
     """.encode()
 
