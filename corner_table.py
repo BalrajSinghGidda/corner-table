@@ -494,6 +494,7 @@ DOM_OBSERVER_JS = r"""
       } catch (e) {}
     }
     var seen = new Set(), armed = false, pending = null,
+        unreadSeen = null,
         pendingTimer = null, lastId = null, lastUrl = location.href,
         baselineTimer = null;
     function items() {
@@ -532,6 +533,10 @@ DOM_OBSERVER_JS = r"""
           var ready = (reason !== 'load' || n > 0 || waited >= cap);
           if ((stable >= needStable && ready) || waited >= cap) {
             armed = true;
+            if (unreadSeen === null) {
+              var ut = unreadTitles();
+              if (ut !== null) unreadSeen = new Set(ut);
+            }
             var it = items();
             post({type: 'dom-ready', reason: reason, url: location.href,
                   ids: it.filter(function (e) { return role(e) === 'assistant'; })
@@ -585,6 +590,35 @@ DOM_OBSERVER_JS = r"""
         } catch (e) {}
       })();
     }
+    function unreadTitles() {
+      var rows = document.querySelectorAll(
+        '[data-testid="hatch-thread-row"]');
+      if (!rows.length) return null;
+      var out = [];
+      Array.prototype.forEach.call(rows, function (r) {
+        var t = (r.innerText || '').replace(/\s+/g, ' ').trim();
+        if (t.indexOf('Unread updates') < 0) return;
+        var span = r.querySelector('span[title]');
+        out.push(span ? span.getAttribute('title')
+                      : t.replace('Unread updates', '').trim());
+      });
+      return out;
+    }
+    function scanUnread() {
+      try {
+        var titles = unreadTitles();
+        if (titles === null) return;
+        if (unreadSeen === null) {  // first arm: baseline, no alert
+          unreadSeen = new Set(titles); return;
+        }
+        titles.forEach(function (title) {
+          if (!unreadSeen.has(title))
+            post({type: 'thread-unread', title: title,
+                  url: location.href});
+        });
+        unreadSeen = new Set(titles);
+      } catch (e) {}
+    }
     function scan() {
       try {
         if (location.href !== lastUrl) {
@@ -592,6 +626,7 @@ DOM_OBSERVER_JS = r"""
         }
         var it = items();
         if (!armed) { snapshot(); return; }
+        scanUnread();
         if (!it.length) return;
         var fresh = it.filter(function (el) {
           return !seen.has(el.getAttribute('data-message-id'));
@@ -1228,6 +1263,16 @@ class CornerTable(Adw.Application):
             preview = payload.get("preview")
             self.on_attention_event(
                 mid, "", preview.strip() if isinstance(preview, str) else "")
+        elif kind == "thread-unread":
+            # Side-chat arrival: thread list gained an unread row.
+            # Burst dedupe merges with a transcript-observer report
+            # for the same message.
+            title = payload.get("title")
+            print(f"corner-table: thread-unread {mid} {title!r}",
+                  file=sys.stderr)
+            self.on_attention_event(
+                mid, title if isinstance(title, str) else "",
+                "Unread updates")
         elif kind == "dom-ready":
             self._poll_note_ids(mid, payload.get("url"),
                                 payload.get("ids"))
