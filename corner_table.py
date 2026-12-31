@@ -25,6 +25,14 @@ import json, os, sys, time
 # If ghosting returns, re-enable via that env var.
 if os.environ.get("CORNER_TABLE_DISABLE_DMABUF") == "1":
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+# Text-glitch fix 2026-12-31: words garbled during streaming/popup
+# repaints on the Dell (i915, fractional scale 1.2). WebKitGTK's
+# compositing-mode damage tracking is the usual culprit; panes are
+# opaque-stacked anyway, so paint without compositing mode and keep
+# the DMA-BUF renderer (disabling that was the slow path). Opt back
+# in with CORNER_TABLE_COMPOSITING=1.
+if os.environ.get("CORNER_TABLE_COMPOSITING") != "1":
+    os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
 import gi
 gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); gi.require_version("WebKit", "6.0")
 from gi.repository import Gtk, Adw, WebKit, Gio, GLib, Gdk
@@ -1024,6 +1032,9 @@ class CornerTable(Adw.Application):
         s = view.get_settings()
         s.set_user_agent(UA); s.set_enable_developer_extras(True)
         s.set_enable_media_stream(True); s.set_enable_webrtc(True)
+        # Calmer repaints for streaming text (see compositing note above).
+        s.set_enable_smooth_scrolling(False)
+        s.set_enable_2d_canvas_acceleration(False)
         s.set_javascript_can_access_clipboard(True)
         view.connect("decide-policy", self.on_policy)
         view.connect("permission-request", lambda v, req: (req.allow(), True)[1])
