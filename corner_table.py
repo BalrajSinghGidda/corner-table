@@ -200,7 +200,7 @@ def load_palette(mode="system"):
         palette.update(PINK_OVERRIDES)
     return palette
 
-def css_for(p):
+def css_for(p, style="tendril"):
     # Tendril/Lithic design language, tokens from RyoPulse's own
     # implementation (ryopulse/native theme.py lithic style, Balraj
     # 2026-12-31): cut corners
@@ -209,6 +209,15 @@ def css_for(p):
     # mono type, flat panels. Palette stays matugen/system (pink
     # manual) so the app follows the wallpaper; tendril's signature
     # palette would fight that, shape/type carry the language.
+    # RyoPulse tokens: tendril = 14px cards, 8px nav, 32px avatar,
+    # Geologica, soft outlineVariant; lithic = zero radius, hard
+    # outline, mono. Same colour distribution either way.
+    lithic = style == "lithic"
+    r_card = "0px" if lithic else "14px"
+    r_nav = "0px" if lithic else "8px"
+    r_avatar = "0px" if lithic else "32px"
+    font = "monospace" if lithic else "Geologica, sans-serif"
+    border = p['outline'] if lithic else p['outlineVariant']
     accents = ""
     for name in ("primary", "secondary", "tertiary"):
         accents += f"""
@@ -222,10 +231,10 @@ def css_for(p):
         background: {p[name]}; color: {p['on' + name.capitalize()]}; }}
     """
     return f"""
-    window, label, button {{ font-family: monospace; }}
+    window, label, button {{ font-family: {font}; }}
     .corner-table-window {{ background: {p['background']}; color: {p['onSurface']}; }}
     .corner-table-sidebar {{ background: {p['background']};
-        border-right: 1px solid {p['outline']}; padding: 14px 8px; }}
+        border-right: 1px solid {border}; padding: 14px 8px; }}
     .corner-table-sidebar.collapsed {{ padding: 14px 8px; }}
     .corner-table-title {{ font-size: 12pt; font-weight: 700; letter-spacing: 1px;
         color: {p['onSurface']}; }}
@@ -238,8 +247,8 @@ def css_for(p):
     .corner-table-rule {{ background: {p['outlineVariant']}; min-height: 1px;
         margin: 6px 0 10px 0; }}
     .corner-table-muse {{ background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outline']}; box-shadow: none;
-        border-radius: 0px; padding: 7px 8px; margin: 3px 0;
+        border: 1px solid {border}; box-shadow: none;
+        border-radius: {r_card}; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
     .corner-table-muse:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
@@ -248,29 +257,29 @@ def css_for(p):
     .corner-table-sidebar.collapsed .corner-table-muse {{ padding: 6px 4px; }}
     .corner-table-sidebar.collapsed .corner-table-card {{ padding: 6px; }}
     .corner-table-avatar {{ background: {p['surfaceContainerHighest']};
-        border: 1px solid {p['outline']}; border-radius: 0px;
+        border: 1px solid {border}; border-radius: {r_card};
         min-width: 30px; min-height: 30px; font-size: 13pt; }}
-    .corner-table-avatar-img {{ border-radius: 0px; }}
+    .corner-table-avatar-img {{ border-radius: {r_avatar}; }}
     .corner-table-name {{ font-size: 10.5pt; font-weight: 700; }}
     .corner-table-role {{ font-size: 8pt; color: {p['outline']}; }}
     .corner-table-muse.selected .corner-table-role {{ color: {p['onSurfaceVariant']}; }}
     .corner-table-key {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
-    .corner-table-badge {{ border-radius: 0px; min-width: 16px;
+    .corner-table-badge {{ border-radius: {r_avatar}; min-width: 16px;
         min-height: 16px; padding: 0 4px; font-size: 7.5pt;
         font-weight: 700; }}
     .corner-table-card {{ background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outline']}; border-radius: 0px;
+        border: 1px solid {border}; border-radius: {r_card};
         padding: 10px; }}
     .corner-table-card:hover {{ border-color: {p['primary']}; }}
     .corner-table-profile-name {{ font-size: 9.5pt; font-weight: 700;
         color: {p['onSurface']}; }}
     .corner-table-profile-sub {{ font-size: 8.5pt; color: {p['primary']}; }}
     .corner-table-avatar-small {{ background: {p['primaryContainer']};
-        color: {p['onPrimaryContainer']}; border-radius: 0px;
+        color: {p['onPrimaryContainer']}; border-radius: {r_avatar};
         font-size: 10pt; font-weight: 700; min-width: 28px; min-height: 28px; }}
     .corner-table-tool {{ background: transparent; border: 1px solid transparent;
-        box-shadow: none; border-radius: 0px; padding: 5px 7px;
+        box-shadow: none; border-radius: {r_nav}; padding: 5px 7px;
         color: {p['onSurfaceVariant']}; font-size: 10pt; }}
     .corner-table-tool:hover {{ background: {p['surfaceContainerLow']};
         border-color: {p['outlineVariant']}; color: {p['onSurface']}; }}
@@ -279,35 +288,35 @@ def css_for(p):
     .corner-table-hint {{ font-family: monospace; font-size: 7.5pt;
         color: {p['outline']}; }}
     .corner-table-close {{ background: transparent; border: none;
-        box-shadow: none; border-radius: 0px; padding: 2px 6px;
+        box-shadow: none; border-radius: {r_avatar}; padding: 2px 6px;
         color: {p['outline']}; font-size: 9pt; }}
     .corner-table-close:hover {{ background: {p['surfaceContainerHigh']};
         color: {p['onSurface']}; }}
     .corner-table-add {{ background: transparent;
-        border: 1px dashed {p['outline']}; box-shadow: none;
-        border-radius: 0px; padding: 7px 8px; margin: 3px 0;
+        border: 1px dashed {border}; box-shadow: none;
+        border-radius: {r_card}; padding: 7px 8px; margin: 3px 0;
         color: {p['onSurfaceVariant']}; }}
     .corner-table-add:hover {{ background: {p['surfaceContainerLow']};
         color: {p['onSurface']}; }}
     .corner-table-settings-entry {{ background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outline']}; box-shadow: none;
-        border-radius: 0px; padding: 8px; margin-top: 8px;
+        border: 1px solid {border}; box-shadow: none;
+        border-radius: {r_card}; padding: 8px; margin-top: 8px;
         color: {p['onSurfaceVariant']}; }}
     .corner-table-settings-entry:hover {{ background: {p['surfaceContainer']};
         color: {p['onSurface']}; }}
     .corner-table-settings-entry.selected {{
         background: {p['surfaceContainerHigh']}; color: {p['onSurface']}; }}
     .corner-table-settings-pane {{ background: {p['background']};
-        font-family: monospace; }}
+        font-family: {font}; }}
     .corner-table-settings-pane row, .corner-table-settings-pane button,
     .corner-table-settings-pane switch, .corner-table-settings-pane combobox,
-    .corner-table-settings-pane entry {{ border-radius: 0px; }}
+    .corner-table-settings-pane entry {{ border-radius: {r_card}; }}
     .corner-table-settings-pane .boxed-list {{
         background: {p['surfaceContainerLow']};
-        border: 1px solid {p['outline']}; border-radius: 0px;
+        border: 1px solid {border}; border-radius: {r_card};
         box-shadow: none; }}
     .corner-table-settings-pane .boxed-list > row {{
-        background: transparent; border-radius: 0px; }}
+        background: transparent; border-radius: {r_card}; }}
     {accents}
     """.encode()
 
@@ -315,8 +324,9 @@ class ThemeWatcher:
     """Reloads app CSS whenever Ryoku's colors.json changes (system
     mode) or the manual pink mode flips. System is the default."""
 
-    def __init__(self, mode="system"):
+    def __init__(self, mode="system", style="tendril"):
         self.mode = mode if mode in ("system", "pink") else "system"
+        self.style = style if style in ("tendril", "lithic") else "tendril"
         self.provider = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), self.provider,
@@ -328,13 +338,17 @@ class ThemeWatcher:
             self._monitor = f.monitor_file(Gio.FileMonitorFlags.NONE, None)
             self._monitor.connect("changed", self._on_changed)
 
+    def set_style(self, style):
+        self.style = style if style in ("tendril", "lithic") else "tendril"
+        self.reload()
+
     def set_mode(self, mode):
         self.mode = mode if mode in ("system", "pink") else "system"
         self.reload()
 
     def reload(self):
         self.palette = load_palette(self.mode)
-        self.provider.load_from_data(css_for(self.palette))
+        self.provider.load_from_data(css_for(self.palette, self.style))
 
     def _on_changed(self, *_args):
         GLib.timeout_add(150, lambda: (self.reload(), False)[1])
@@ -856,6 +870,9 @@ class CornerTable(Adw.Application):
                          **{k: bool(v) for k, v in saved.items()
                             if k in SETTINGS_DEFAULTS}}
         self.collapsed = bool(self.state.get("collapsed", False))
+        self.style_mode = (self.state.get("style")
+                           if self.state.get("style") in ("tendril", "lithic")
+                           else "tendril")
         self.theme_mode = (self.state.get("theme")
                            if self.state.get("theme") in ("system", "pink")
                            else "system")
@@ -876,6 +893,7 @@ class CornerTable(Adw.Application):
             self.state["last"] = self.current
         self.state["collapsed"] = bool(getattr(self, "collapsed", False))
         self.state["theme"] = getattr(self, "theme_mode", "system")
+        self.state["style"] = getattr(self, "style_mode", "tendril")
         if hasattr(self, "settings"):
             self.state["settings"] = self.settings
         self.state["maximized"] = bool(self.win.is_maximized())
@@ -906,7 +924,7 @@ class CornerTable(Adw.Application):
             "open-muse", GLib.VariantType.new("s"))
         open_muse.connect("activate", self._on_open_muse)
         self.add_action(open_muse)
-        self.theme = ThemeWatcher(self.theme_mode)
+        self.theme = ThemeWatcher(self.theme_mode, self.style_mode)
         self.win = Adw.ApplicationWindow(application=self, title="Corner Table")
         self.win.add_css_class("corner-table-window")
         self.win.set_default_size(int(self.state.get("width") or 1280),
@@ -1290,6 +1308,15 @@ class CornerTable(Adw.Application):
                 "notify::selected",
                 lambda row, _p: self._settings_theme(row.get_selected()))
             appearance.add(theme_row)
+            style_row = Adw.ComboRow(
+                title="Style",
+                subtitle="Tendril rounded, or lithic cut/mono (RyoPulse)")
+            style_row.set_model(Gtk.StringList.new(["Tendril", "Lithic"]))
+            style_row.set_selected(1 if self.style_mode == "lithic" else 0)
+            style_row.connect(
+                "notify::selected",
+                lambda row, _p: self._settings_style(row.get_selected()))
+            appearance.add(style_row)
             alerts = Adw.PreferencesGroup(title="Alerts")
             page.add(alerts)
             for key, title, subtitle in (
@@ -1359,6 +1386,13 @@ class CornerTable(Adw.Application):
         self.settings_entry.add_css_class("selected")
         self.win.set_title("Corner Table — Settings")
         print("corner-table: settings pane shown", file=sys.stderr)
+
+    def _settings_style(self, selected):
+        style = "lithic" if selected == 1 else "tendril"
+        if style != self.style_mode:
+            self.style_mode = style
+            self.theme.set_style(style)
+            self.save_state()
 
     def _settings_theme(self, selected):
         mode = "pink" if selected == 1 else "system"
