@@ -26,6 +26,10 @@
             pkgs.webkitgtk_6_0
             pkgs.glib
             pkgs.gobject-introspection
+            # WebKitGTK TLS: without glib-networking's GIO module
+            # every https load fails "TLS support is not available"
+            pkgs.glib-networking
+            pkgs.cacert
           ];
 
           dontBuild = true;
@@ -49,6 +53,8 @@
           preFixup = ''
             gappsWrapperArgs+=(
               --prefix PATH : ${pkgs.lib.makeBinPath [ pythonEnv ]}
+              --prefix GIO_EXTRA_MODULES : ${pkgs.glib-networking}/lib/gio/modules
+              --set-default SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
             )
           '';
 
@@ -68,6 +74,8 @@
             pkgs.libadwaita
             pkgs.webkitgtk_6_0
             pkgs.gobject-introspection
+            pkgs.glib-networking
+            pkgs.cacert
           ];
         };
       });
