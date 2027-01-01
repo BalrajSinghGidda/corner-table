@@ -1,0 +1,74 @@
+{
+  description = "Corner Table — one GTK4 window for all of Balraj's Muses";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    flake-utils.url = "github:numtide/flake-utils";
+  };
+
+  outputs = { self, nixpkgs, flake-utils }:
+    flake-utils.lib.eachDefaultSystem (system:
+      let
+        pkgs = nixpkgs.legacyPackages.${system};
+        pythonEnv = pkgs.python3.withPackages (ps: [ ps.pygobject3 ]);
+      in
+      {
+        packages.default = pkgs.stdenv.mkDerivation {
+          pname = "corner-table";
+          version = "0.1.0";
+          src = self;
+
+          nativeBuildInputs = [ pkgs.wrapGAppsHook4 pkgs.makeWrapper ];
+          buildInputs = [
+            pythonEnv
+            pkgs.gtk4
+            pkgs.libadwaita
+            pkgs.webkitgtk_6_0
+            pkgs.glib
+            pkgs.gobject-introspection
+          ];
+
+          dontBuild = true;
+
+          installPhase = ''
+            runHook preInstall
+            install -Dm755 corner_table.py $out/bin/corner-table
+            install -Dm755 corner-table-toggle $out/bin/corner-table-toggle
+            install -Dm644 data/ai.muse.CornerTable.desktop \
+              $out/share/applications/ai.muse.CornerTable.desktop
+            for s in 32 48 64 96 144 192 256 512; do
+              install -Dm644 data/icons/$s.png \
+                $out/share/icons/hicolor/''${s}x''${s}/apps/ai.muse.CornerTable.png
+            done
+            install -Dm644 LICENSE $out/share/licenses/corner-table/LICENSE
+            runHook postInstall
+          '';
+
+          # GI typelibs for Gtk4/Adw/WebKit6 come via wrapGAppsHook4 +
+          # buildInputs; make sure the interpreter is the pygobject one.
+          preFixup = ''
+            gappsWrapperArgs+=(
+              --prefix PATH : ${pkgs.lib.makeBinPath [ pythonEnv ]}
+            )
+          '';
+
+          meta = with pkgs.lib; {
+            description = "One GTK4 window for all of Balraj's Muses (per-Muse WebKitGTK sessions, badges)";
+            homepage = "https://github.com/BalrajSinghGidda/corner-table";
+            license = licenses.mit;
+            mainProgram = "corner-table";
+            platforms = platforms.linux;
+          };
+        };
+
+        devShells.default = pkgs.mkShell {
+          packages = [
+            pythonEnv
+            pkgs.gtk4
+            pkgs.libadwaita
+            pkgs.webkitgtk_6_0
+            pkgs.gobject-introspection
+          ];
+        };
+      });
+}
