@@ -24,7 +24,7 @@ import json, re, os, sys, time
 # because they become WebKit env vars; env vars still override.
 SETTINGS_DEFAULTS = {
     "badges": True, "popups": True,
-    "compositing": False, "dmabuf": True, "smooth_scrolling": True,
+    "compositing": True, "dmabuf": True, "smooth_scrolling": True,
 }
 
 def _early_settings():
@@ -50,12 +50,11 @@ EARLY_SETTINGS = _early_settings()
 if os.environ.get("CORNER_TABLE_DISABLE_DMABUF") == "1" \
         or not EARLY_SETTINGS["dmabuf"]:
     os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
-# Text-glitch fix 2026-12-31: words garbled during streaming/popup
-# repaints on the Dell (i915, fractional scale 1.2). WebKitGTK's
-# compositing-mode damage tracking is the usual culprit; panes are
-# opaque-stacked anyway, so paint without compositing mode and keep
-# the DMA-BUF renderer (disabling that was the slow path). Opt back
-# in with CORNER_TABLE_COMPOSITING=1.
+# Compositing default on (2027-01-02, NixOS/Niri): off was the
+# 2026-12-31 Arch/Umbriel text-glitch workaround, but on NixOS it
+# made pages lag; Balraj judged compositing-on smoother. If garbled
+# streaming text returns, turn it off in Settings or
+# CORNER_TABLE_COMPOSITING=0.
 if os.environ.get("CORNER_TABLE_COMPOSITING") == "1":
     pass
 elif os.environ.get("CORNER_TABLE_COMPOSITING") == "0" \

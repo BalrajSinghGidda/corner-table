@@ -30,6 +30,15 @@
             # every https load fails "TLS support is not available"
             pkgs.glib-networking
             pkgs.cacert
+            # WebKitGTK media: muse.ai hangs mid-load (frozen page,
+            # dead clicks, system lag) when GStreamer elements like
+            # appsink/autoaudiosink are missing (NixOS 2027-01-02);
+            # Arch had them system-wide.
+            pkgs.gst_all_1.gstreamer
+            pkgs.gst_all_1.gst-plugins-base
+            pkgs.gst_all_1.gst-plugins-good
+            pkgs.gst_all_1.gst-plugins-bad
+            pkgs.gst_all_1.gst-libav
           ];
 
           dontBuild = true;
@@ -55,6 +64,7 @@
               --prefix PATH : ${pkgs.lib.makeBinPath [ pythonEnv ]}
               --prefix GIO_EXTRA_MODULES : ${pkgs.glib-networking}/lib/gio/modules
               --set-default SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+              --prefix GST_PLUGIN_SYSTEM_PATH_1_0 : ${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" (with pkgs.gst_all_1; [ gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav ])}
             )
           '';
 
@@ -76,6 +86,15 @@
             pkgs.gobject-introspection
             pkgs.glib-networking
             pkgs.cacert
+            # WebKitGTK media: muse.ai hangs mid-load (frozen page,
+            # dead clicks, system lag) when GStreamer elements like
+            # appsink/autoaudiosink are missing (NixOS 2027-01-02);
+            # Arch had them system-wide.
+            pkgs.gst_all_1.gstreamer
+            pkgs.gst_all_1.gst-plugins-base
+            pkgs.gst_all_1.gst-plugins-good
+            pkgs.gst_all_1.gst-plugins-bad
+            pkgs.gst_all_1.gst-libav
           ];
         };
       });
